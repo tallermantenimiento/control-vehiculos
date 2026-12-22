@@ -232,18 +232,11 @@ function openMovementForVehicle(vid){
     },null);
 }
 function userHasOpenMovement(uid){
-  return (DB.vehiculos||[]).some(v=>v.usuarioActualId===uid&&v.estado==='en_servicio') ||
-    !!(DB.movimientos||[]).filter(m=>m.usuarioId===uid&&(m.tipo==='recogida'||m.tipo==='devolucion'))
-      .sort((a,b)=>(a.fecha||'').localeCompare(b.fecha||''))
-      .reduce((open,m)=>{
-        if(m.tipo==='recogida')return m;
-        if(open&&m.tipo==='devolucion')return null;
-        return open;
-      },null);
+  return DB.vehiculos.some(v=>v.usuarioActualId===uid);
 }
 function availableVehicles(){
   if(!USER)return [];
-  return DB.vehiculos.filter(v=>v.activo!==false&&v.estado==='disponible'&&!openMovementForVehicle(v.id));
+  return DB.vehiculos.filter(v=>v.activo!==false&&v.estado==='disponible'&&!v.usuarioActualId);
 }
 
 window.cancelPickupSelection=()=>{
@@ -295,11 +288,7 @@ window.recoger=async(vid)=>{
     return;
   }
   const abierto=openMovementForVehicle(v.id);
-  if(abierto){
-    alert('Este vehículo tiene una recogida pendiente de devolución. Actualiza la pantalla o avisa a administración.');
-    render();
-    return;
-  }
+  if(abierto) console.warn('Discrepancia histórica de recogida',v.id);
   if(v.estado!=='disponible'||v.usuarioActualId){alert('Este vehículo ya no está disponible.');render();return}
   const reservasHoy=reservasForDate(v.id,todayISODate()).filter(r=>reservaFin(r)>Date.now());
   if(reservasHoy.some(r=>!sameReservedPerson(r,USER))){
@@ -368,11 +357,7 @@ window.devolver=async(vid)=>{
     return;
   }
   const abierto=openMovementForVehicle(v.id);
-  if(abierto&&abierto.usuarioId&&abierto.usuarioId!==USER.id){
-    alert('La recogida abierta de este vehículo pertenece a otro usuario. No se puede devolver desde este terminal.');
-    render();
-    return;
-  }
+  if(abierto&&abierto.usuarioId&&abierto.usuarioId!==USER.id) console.warn('Discrepancia histórica de devolución',v.id);
   if(!protocolAccepted.devolucion[vid]){
     showProtocol('devolucion',vid);
     return;
