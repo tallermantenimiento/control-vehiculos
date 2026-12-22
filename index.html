@@ -368,6 +368,7 @@ header>.tabs{flex:1 1 auto;justify-content:flex-start}
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
 <script src="firebase-config.js"></script>
+<script src="vektra-media.js"></script>
 <script>
 const KEY='LDH_VEHICULOS_FIRESTORE_V1';
 const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
@@ -420,6 +421,7 @@ async function syncFirestore(){
   let cambios=[];
   for(const col of COLLECTIONS){let a=new Map(baseline[col].map(x=>[x.id,x])),b=new Map(DB[col].map(x=>[x.id,x]));for(let key of new Set([...a.keys(),...b.keys()]))if(canon(a.get(key))!==canon(b.get(key)))cambios.push({ref:fs.collection(col).doc(key),antes:a.get(key),despues:b.get(key),key})}
   if(canon(baseline.config)!==canon(DB.config))cambios.push({ref:fs.collection('configuracion').doc('main'),antes:baseline.config,despues:DB.config,config:true});
+  if(cambios.some(c=>c.antes&&(mediaItems(c.antes).length||c.antes.mediaEliminados)&&(!c.despues||canon(c.antes.media)!==canon(c.despues.media)||c.antes.mediaEliminados!==c.despues.mediaEliminados)))throw new Error('Las comunicaciones con archivos solo se gestionan desde Incidencias.');
   if(cambios.length>450)throw new Error('Demasiados cambios para una operación segura.');
   if(cambios.length)await fs.runTransaction(async tx=>{let snaps=await Promise.all(cambios.map(c=>tx.get(c.ref)));for(let i=0;i<cambios.length;i++){let c=cambios[i],d=snaps[i],actual=d.exists?(c.config?d.data():{id:d.id,...d.data()}):undefined;if(canon(actual)!==canon(c.antes)&&!(c.config&&!d.exists))throw new Error('Otro terminal ha cambiado los datos. Vuelve a intentarlo con los datos actualizados.')}for(let c of cambios){if(c.despues)tx.set(c.ref,c.despues);else tx.delete(c.ref)}});
   ok=true;
@@ -464,6 +466,7 @@ function renderPanel(){let libres=DB.vehiculos.filter(v=>v.activo!==false&&estad
  <div class="card col-2"><div class="muted">Reservados ahora</div><div class="kpi">${res}</div></div>
  <div class="card col-2"><div class="muted">ITV próximas/vencidas</div><div class="kpi">${itv}</div></div>
  <div class="card col-2"><div class="muted">Incidencias abiertas</div><div class="kpi">${inc}</div></div>
+ ${pendingMediaCount()?'<div class="card col-12"><button class="btn warn" onclick="setView(\'incidencias\')">Nuevos avisos de desperfectos: '+pendingMediaCount()+'</button></div>':''}
  <div class="card col-8"><div class="row"><h2>Vehículos activos</h2><button class="btn ok right" onclick="openVehiculo()">+ Añadir vehículo</button></div>${vehicleCards(DB.vehiculos.filter(v=>v.activo!==false))}</div>
  <div class="card col-4"><h2>En servicio ahora</h2>${enServicioList()}<h2 style="margin-top:18px">Próximas reservas</h2>${miniReservas()}</div>`}
 function vehicleCards(arr){if(!arr.length)return '<p class="muted">Sin vehículos.</p>';return arr.map(v=>{let nr=nextReservaFor(v.id);return `<div class="card" style="box-shadow:none;margin:10px 0"><div class="vehicle-card">${photo(v)}<div><div class="row"><div class="big">${esc(vehName(v))}</div>${pillEstado(estadoVisible(v))}${pillITV(v)}</div><div class="muted">Usuario actual: ${esc(v.usuarioActualNombre||userName(v.usuarioActualId)||'—')}</div><div class="muted">Próxima ITV: ${v.itvFecha?esc(dateOnlyEs(v.itvFecha)):'—'}</div><div class="muted">Desde: ${fmt(v.fechaRecogidaActual)||'—'}</div><div class="muted">${reservaHoyFor(v.id)?'<b style="color:#fbbf24">RESERVADA HOY</b>: '+esc(reservaHoyFor(v.id).personaNombre||''):'Próxima reserva: '+(nr?fechaHoraReserva(nr)+' · '+esc(nr.personaNombre):'—')}</div><div class="muted">Desperfectos conocidos: ${esc((v.desperfectosConocidos||[]).join(' · ')||'—')}</div><div class="tools"><button class="btn small blue" onclick="openVehiculo('${v.id}')">Ficha</button><button class="btn small violet" onclick="openAsignar('${v.id}')">Asignar/Devolver</button><button class="btn small ok" onclick="openReserva('${v.id}')">Reservar</button><button class="btn small warn" onclick="openIncidencia('${v.id}')">Incidencia</button></div></div></div></div>`}).join('')}
@@ -653,6 +656,45 @@ window.saveReserva=async(rid='')=>{
 };
 window.cancelReserva=async(rid)=>{let r=DB.reservas.find(x=>x.id===rid);if(!reservaActiva(r))return;if(DB.vehiculos.some(v=>v.reservaActualId===rid))return alert('Primero registra la devolución del vehículo.');let motivo=prompt('Motivo de cancelación de la reserva:');if(!motivo?.trim())return;let antes=datosReserva(r);r.estado='cancelada';r.updatedAt=nowISO();auditarReserva(r,'Cancelación',antes,'Central',{motivo:motivo.trim()});tocarVehiculo(r.vehiculoId);if(await save()){closeModal();toast('Reserva cancelada; conservada en historial')}};
 
+function mediaItems(i){return Array.isArray(i.media)?i.media:[]}
+function pendingMediaCount(){return DB.incidencias.filter(i=>i.revisadaPorAdmin!==true&&(mediaItems(i).length||i.mediaEliminados)).length}
+function mediaBadge(i){
+  if(!mediaItems(i).length)return i.mediaEliminados?'<div class="mini">Archivos eliminados; comunicación conservada</div>':'';
+  return `<div class="tools">${i.revisadaPorAdmin!==true?'<b>Sin revisar</b>':''}<button class="btn small blue" onclick="openIncidentMedia('${esc(i.id)}')">Ver archivos (${mediaItems(i).length})</button></div>`;
+}
+window.openIncidentMedia=(iid)=>{
+  const i=DB.incidencias.find(x=>x.id===iid);if(!i)return;
+  modal(`<div class="row"><h2>Archivos del desperfecto</h2><button class="btn ghost right" onclick="closeModal()">Cerrar</button></div><p>${esc(i.vehiculoNombre)} · ${esc(i.usuarioNombre)} · ${fmt(i.fecha)}</p><p>${esc(i.texto)}</p><div id="incident-media-view"></div><div class="tools">${mediaItems(i).map((f,n)=>`<button class="btn small blue" onclick="loadIncidentMedia('${esc(iid)}',${n})">${f.type?.startsWith('video/')?'Vídeo':'Foto'} ${n+1}</button>`).join('')}<button class="btn ok" onclick="reviewIncidentMedia('${esc(iid)}')">Marcar revisado</button><button class="btn bad" onclick="deleteIncidentMedia('${esc(iid)}')">Eliminar solo archivos</button></div>`);
+};
+let activeMediaUrl='';
+window.loadIncidentMedia=async(iid,n)=>{
+  const i=DB.incidencias.find(x=>x.id===iid),f=i&&mediaItems(i)[n],target=$('#incident-media-view');if(!f||!target)return;
+  target.textContent='Cargando archivo…';
+  try{
+    const blob=await VektraMedia.read(iid,f.id);
+    if(!target.isConnected)return;
+    if(blob.type!==f.type||!/^image\/(jpeg|png|webp|heic|heif)$|^video\/(mp4|quicktime|webm)$/.test(blob.type))throw Error('Tipo de archivo inesperado.');
+    if(activeMediaUrl)URL.revokeObjectURL(activeMediaUrl);
+    const url=activeMediaUrl=URL.createObjectURL(blob),el=document.createElement(f.type.startsWith('video/')?'video':'img');el.src=url;el.style.maxWidth='100%';el.style.maxHeight='60vh';if(el.tagName==='VIDEO')el.controls=true;
+    const a=document.createElement('a');a.href=url;a.download='VEKTRA-'+(n+1)+(f.type==='video/quicktime'?'.mov':'.'+f.type.split('/')[1]);a.textContent='Descargar archivo';
+    target.replaceChildren(el,a);
+  }catch(e){if(target.isConnected)target.textContent=e.message;}
+};
+window.reviewIncidentMedia=async(iid)=>{
+  let i=DB.incidencias.find(x=>x.id===iid);if(!i||syncing)return;
+  i.revisadaPorAdmin=true;i.fechaRevision=nowISO();i.revisadaPor='Central';
+  if(await save()){closeModal();toast('Aviso revisado');}
+};
+window.deleteIncidentMedia=async(iid)=>{
+  const i=DB.incidencias.find(x=>x.id===iid);if(!i||!mediaItems(i).length||syncing)return;
+  if(!confirm('¿Eliminar los archivos? Se conserva la incidencia en el historial.'))return;
+  try{
+    const result=await VektraMedia.remove(iid);
+    if(result?.deleted!==true)throw Error('El servicio no ha confirmado la eliminación.');
+    // Backend atomically updates the incident/audit after deleting objects.
+    closeModal();await reloadCentral();render();toast('Archivos eliminados; incidencia conservada');
+  }catch(e){alert(e.message);}
+};
 function renderIncidencias(){let rows=[...DB.incidencias].sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||''));$('#view-incidencias').innerHTML=`<div class="card col-12"><div class="row"><h2>Incidencias</h2><button class="btn warn right" onclick="openIncidencia()">+ Nueva incidencia</button></div>${incTable(rows)}</div>`}
 const RESPONSABILIDAD_IMPL_DESDE='2026-08-10T10:34:00.000Z';
 function origenIncidencia(i){if(i.origen==='recogida'||i.origen==='previa_asignacion')return pill('Previa asignación','abierta');if(i.origen==='devolucion')return pill('Devolución','cerrada');return pill('Administración','habitual')}
@@ -666,9 +708,9 @@ function criterioResponsabilidadHTML(i){
   if(!i.responsabilidadImplDesde)return '<span class="mini">Anterior a implementación</span>';
   return `<span class="mini">${esc(i.responsabilidadCriterio||'Responsable interno sugerido')}</span>`;
 }
-function incTable(rows){if(!rows.length)return '<p class="muted">Sin incidencias.</p>';return `<table><thead><tr><th>Fecha</th><th>Vehículo</th><th>Comunica</th><th>Origen incidencia</th><th>Responsable interno sugerido</th><th>Estado</th><th>Incidencia</th><th>Acciones</th></tr></thead><tbody>${rows.map(i=>`<tr><td>${fmt(i.fecha)}</td><td>${esc(i.vehiculoNombre||'')}</td><td>${esc(i.usuarioNombre||'')}</td><td>${origenIncidencia(i)}<br>${criterioResponsabilidadHTML(i)}</td><td>${responsableInternoIncidenciaHTML(i)}</td><td>${pill(i.estado||'abierta',i.estado==='cerrada'?'cerrada':'abierta')}</td><td>${esc(i.texto||'')}</td><td><div class="tools">${i.estado==='cerrada'?'':`<button class="btn small ok" onclick="cerrarIncidencia('${i.id}')">Cerrar</button>`}<button class="btn small bad" onclick="borrarIncidencia('${i.id}')">Borrar</button></div></td></tr>`).join('')}</tbody></table>`}
+function incTable(rows){if(!rows.length)return '<p class="muted">Sin incidencias.</p>';return `<table><thead><tr><th>Fecha</th><th>Vehículo</th><th>Comunica</th><th>Origen incidencia</th><th>Responsable interno sugerido</th><th>Estado</th><th>Incidencia</th><th>Acciones</th></tr></thead><tbody>${rows.map(i=>`<tr><td>${fmt(i.fecha)}</td><td>${esc(i.vehiculoNombre||'')}</td><td>${esc(i.usuarioNombre||'')}</td><td>${origenIncidencia(i)}<br>${criterioResponsabilidadHTML(i)}</td><td>${responsableInternoIncidenciaHTML(i)}</td><td>${pill(i.estado||'abierta',i.estado==='cerrada'?'cerrada':'abierta')}</td><td>${esc(i.texto||'')}${mediaBadge(i)}</td><td><div class="tools">${i.estado==='cerrada'?'':`<button class="btn small ok" onclick="cerrarIncidencia('${i.id}')">Cerrar</button>`}${mediaItems(i).length||i.mediaEliminados?'':`<button class="btn small bad" onclick="borrarIncidencia('${i.id}')">Borrar</button>`}</div></td></tr>`).join('')}</tbody></table>`}
 function renderAjustes(){$('#view-ajustes').innerHTML=`<div class="card col-6"><h2>Ajustes locales</h2><label>Nombre empresa</label><input id="empresa" value="${esc(DB.config?.empresa||'')}"><div class="tools"><button class="btn ok" onclick="DB.config.empresa=$('#empresa').value;save();toast('Ajustes guardados')">Guardar</button><button class="btn blue" onclick="downloadBackup()">Descargar copia JSON</button><button class="btn violet" onclick="importBackup()">Importar JSON</button></div><div class="notice">Estos datos se guardan en Firestore y se comparten entre el panel y los terminales móviles.</div></div><div class="card col-6 danger-zone"><h2>Zona peligrosa</h2><p class="muted">Vacía todos los datos de Firestore de esta app.</p><button class="btn bad" onclick="resetDB()">Borrar todo</button></div>`}
-function modal(html){$('#modal').innerHTML=`<div class="box">${html}</div>`;$('#modal').classList.remove('hidden')}function closeModal(){$('#modal').classList.add('hidden');$('#modal').innerHTML=''}window.closeModal=closeModal;
+function modal(html){$('#modal').innerHTML=`<div class="box">${html}</div>`;$('#modal').classList.remove('hidden')}function closeModal(){if(activeMediaUrl){URL.revokeObjectURL(activeMediaUrl);activeMediaUrl='';}$('#modal').classList.add('hidden');$('#modal').innerHTML=''}window.closeModal=closeModal;
 window.openVehiculo=(vid='')=>{let v=DB.vehiculos.find(x=>x.id===vid)||{estado:'disponible',activo:true,desperfectosConocidos:[]};modal(`<div class="row"><h2>Ficha de vehículo</h2><button class="btn ghost right" onclick="closeModal()">Cerrar</button></div><div class="grid"><div class="col-6"><label>Modelo / nombre</label><input id="v_modelo" value="${esc(v.modelo||'')}"></div><div class="col-6"><label>Matrícula</label><input id="v_matricula" value="${esc(v.matricula||'')}"></div><div class="col-4"><label>Estado</label><select id="v_estado"><option value="disponible">Disponible</option><option value="en_servicio">En servicio</option><option value="reparacion">En reparación</option><option value="no_disponible">No disponible</option><option value="baja">Baja</option></select></div><div class="col-4"><label>Visible / activo</label><select id="v_activo"><option value="true">Activo</option><option value="false">Archivado</option></select></div><div class="col-4"><label>Foto del vehículo</label><input id="v_file" type="file" accept="image/*"></div><div class="col-4"><label>Próxima ITV</label><input id="v_itv" type="date" value="${esc(v.itvFecha||'')}"></div><div class="col-4"><label>Periodicidad ITV</label><select id="v_itv_meses"><option value="6">6 meses</option><option value="12">12 meses</option><option value="24">24 meses</option></select></div><div class="col-12"><label>Desperfectos conocidos, uno por línea</label><textarea id="v_desp">${esc((v.desperfectosConocidos||[]).join('\n'))}</textarea></div><div class="col-12"><label>Observaciones internas</label><textarea id="v_obs">${esc(v.observaciones||'')}</textarea></div><div class="col-12 row">${v.fotoData?`<img src="${v.fotoData}" style="width:120px;height:80px;object-fit:cover;border-radius:12px">`:''}<button class="btn ok" onclick="saveVehiculo('${vid}')">Guardar</button>${vid?`<button class="btn blue" onclick="itvPasada('${vid}')">ITV pasada</button><button class="btn warn" onclick="openIncidencia('${vid}')">Añadir incidencia</button><button class="btn bad" onclick="deleteVehiculo('${vid}')">Borrar vehículo</button>`:''}</div><div class="col-12">${vid?avisoEstadoVehiculo(v)+avisoITV(v)+reservaFichaAviso(vid)+vehicleReservas(vid)+vehicleServiceHistory(vid):'<div class="notice">Guarda primero el vehículo para ver reservas e historial aquí.</div>'}</div></div>`);$('#v_estado').value=v.estado||'disponible';$('#v_activo').value=String(v.activo!==false);$('#v_itv_meses').value=String(v.itvMeses||12);};
 window.saveVehiculo=(vid)=>{let done=(fotoData)=>{let v=DB.vehiculos.find(x=>x.id===vid);let data={modelo:$('#v_modelo').value.trim(),matricula:$('#v_matricula').value.trim(),estado:$('#v_estado').value,activo:$('#v_activo').value==='true',desperfectosConocidos:$('#v_desp').value.split('\n').map(x=>x.trim()).filter(Boolean),observaciones:$('#v_obs').value.trim(),itvFecha:$('#v_itv').value||'',itvMeses:parseInt($('#v_itv_meses').value||'12',10),updatedAt:nowISO()};if(fotoData)data.fotoData=fotoData;if(v){Object.assign(v,data)}else{DB.vehiculos.push({id:id('veh'),...data,fotoData:fotoData||'',usuarioActualId:'',usuarioActualNombre:'',fechaRecogidaActual:'',createdAt:nowISO()})}save();closeModal();toast('Vehículo guardado')};let f=$('#v_file').files[0];if(f){let r=new FileReader();r.onload=()=>done(r.result);r.readAsDataURL(f)}else done('')};
 window.itvPasada=(vid)=>{let v=DB.vehiculos.find(x=>x.id===vid);if(!v)return;let meses=parseInt(v.itvMeses||$('#v_itv_meses')?.value||12,10);let base=new Date();base.setMonth(base.getMonth()+meses);v.itvUltimaPasada=nowISO();v.itvFecha=base.toISOString().slice(0,10);v.itvMeses=meses;v.updatedAt=nowISO();save();closeModal();toast('ITV marcada como pasada. Próxima ITV: '+dateOnlyEs(v.itvFecha))};
@@ -764,7 +806,7 @@ function addInc(v,u,txt,origen){DB.incidencias.push({id:id('inc'),vehiculoId:v.i
 window.openIncidencia=(vid='')=>{modal(`<div class="row"><h2>Nueva incidencia</h2><button class="btn ghost right" onclick="closeModal()">Cerrar</button></div><label>Vehículo</label><select id="i_veh">${DB.vehiculos.map(v=>`<option value="${v.id}">${esc(vehName(v))}</option>`).join('')}</select><label>Usuario relacionado, opcional</label><select id="i_user"><option value="">—</option>${DB.usuarios.map(u=>`<option value="${u.id}">${esc(u.nombre)}</option>`).join('')}</select><label>Texto de la incidencia</label><textarea id="i_txt"></textarea><div class="tools"><button class="btn warn" onclick="saveIncidencia()">Guardar incidencia</button></div>`);if(vid)$('#i_veh').value=vid};
 window.saveIncidencia=()=>{let v=DB.vehiculos.find(x=>x.id===$('#i_veh').value),u=DB.usuarios.find(x=>x.id===$('#i_user').value),txt=$('#i_txt').value.trim();if(!v||!txt){toast('Falta vehículo o texto');return}addInc(v,u,txt,'base_pc');save();closeModal();toast('Incidencia guardada')};
 window.cerrarIncidencia=(iid)=>{let i=DB.incidencias.find(x=>x.id===iid);if(!i)return;i.estado='cerrada';i.fechaCierre=nowISO();i.revisadaPorAdmin=true;save();toast('Incidencia cerrada')};
-window.borrarIncidencia=(iid)=>{let i=DB.incidencias.find(x=>x.id===iid);if(!i)return;if(!confirm('¿Borrar esta incidencia? Esta acción elimina la incidencia de la lista para no acumular registros antiguos.'))return;DB.incidencias=DB.incidencias.filter(x=>x.id!==iid);save();toast('Incidencia borrada')};
+window.borrarIncidencia=(iid)=>{let i=DB.incidencias.find(x=>x.id===iid);if(!i)return;if(mediaItems(i).length||i.mediaEliminados)return alert('Las comunicaciones con archivos se conservan en historial.');if(!confirm('¿Borrar esta incidencia? Esta acción elimina la incidencia de la lista para no acumular registros antiguos.'))return;DB.incidencias=DB.incidencias.filter(x=>x.id!==iid);save();toast('Incidencia borrada')};
 
 function pad2(n){return String(n).padStart(2,'0')}
 function printDateOnly(x){
