@@ -63,6 +63,7 @@ textarea{min-height:100px;resize:vertical}
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
 <script src="firebase-config.js"></script>
+<script src="vektra-media.js"></script>
 <script>
 const $=s=>document.querySelector(s);
 const $$=s=>Array.from(document.querySelectorAll(s));
@@ -70,6 +71,41 @@ const empty=()=>({vehiculos:[],usuarios:[],movimientos:[],incidencias:[],reserva
 let DB=empty(), USER=null, fs=null, syncing=false, actionBusy=false;
 let protocolAccepted={recogida:{},devolucion:{}};
 let selectedPickupVid='';
+const incidentDrafts=new Map();
+function draftKey(phase,vid){return JSON.stringify([USER?.id,phase,vid]);}
+function incidentDraft(phase,vid){const key=draftKey(phase,vid);if(!incidentDrafts.has(key))incidentDrafts.set(key,{note:'',files:[]});return incidentDrafts.get(key);}
+function clearDraft(phase,vid){incidentDrafts.delete(draftKey(phase,vid))}
+function mediaFields(phase,vid){
+  if(!window.VektraMedia?.ready)return '';
+  const d=incidentDraft(phase,vid);
+  return `<div class="notice" data-media-phase="${phase}" data-media-vid="${esc(vid)}"><b>Fotos o vídeo del desperfecto (opcional)</b><br>Solo se enviarán a Central al confirmar. Hasta 5 fotos (12 MB cada una) y 1 vídeo (30 MB).<div><label>Hacer foto<input type="file" accept="image/*" capture="environment"></label><label>Grabar vídeo<input type="file" accept="video/*" capture="environment"></label><label>Elegir de galería<input type="file" accept="image/*,video/*" multiple></label></div><div>${d.files.map((f,i)=>`<div>${esc(f.name)} <button type="button" class="btn secondary" data-media-remove="${i}">Quitar</button></div>`).join('')}</div></div>`;
+}
+function bindIncidentDrafts(){
+  for(const el of $$('textarea[data-draft-phase]')){
+    const phase=el.dataset.draftPhase,vid=el.dataset.draftVid;
+    el.value=incidentDraft(phase,vid).note;
+    el.oninput=()=>{incidentDraft(phase,vid).note=el.value;};
+  }
+  for(const box of $$('[data-media-phase]')){
+    const phase=box.dataset.mediaPhase,vid=box.dataset.mediaVid;
+    const d=incidentDraft(phase,vid);
+    box.querySelectorAll('input[type=file]').forEach(input=>input.onchange=()=>{
+      if(actionBusy)return;
+      try{d.files=VektraMedia.validate([...d.files,...Array.from(input.files)]);render();}
+      catch(e){alert(e.message);input.value='';}
+    });
+    box.querySelectorAll('[data-media-remove]').forEach(button=>button.onclick=()=>{
+      if(actionBusy)return;
+      d.files.splice(Number(button.dataset.mediaRemove),1);render();
+    });
+  }
+}
+async function stageIncidentMedia(files,phase,vid,movId,incId){
+  if(!files.length)return [];
+  toast('Enviando archivos a Central…');
+  return VektraMedia.stage(files,{phase,vehicleId:vid,userId:USER.id,movementId:movId,incidentId:incId});
+}
+
 const COLLECTIONS=['vehiculos','usuarios','movimientos','incidencias','reservas'];
 
 try{
@@ -88,6 +124,7 @@ function toast(t){let el=$('#toast');el.textContent=t;el.classList.remove('hidde
 function setActionBusy(on,msg=''){
   actionBusy=!!on;
   $$('button').forEach(b=>b.disabled=!!on);
+  $$('[data-media-phase] input, textarea[data-draft-phase]').forEach(el=>el.disabled=!!on);
   if(msg)toast(msg);
 }
 
@@ -240,6 +277,7 @@ function availableVehicles(){
 }
 
 window.cancelPickupSelection=()=>{
+  if(selectedPickupVid)clearDraft('recogida',selectedPickupVid);
   selectedPickupVid='';
   protocolAccepted.recogida={};
   render();
@@ -247,6 +285,7 @@ window.cancelPickupSelection=()=>{
 }
 
 function render(){
+  if(actionBusy)return;
   const app=$('#app');
   if(!USER){
     app.innerHTML=`<div class="card"><h2>Acceso no válido</h2><p class="muted">Este enlace no corresponde a un usuario habitual autorizado.</p><p class="muted">Abra la app desde el enlace personal generado en el programa de control.</p></div>`;
@@ -256,7 +295,7 @@ function render(){
   let html=`<div class="card"><h2>Hola, ${esc(USER.nombre)}</h2><div class="muted">Usuario habitual autorizado</div></div>`;
   if(cv){
     const devReady=!!protocolAccepted.devolucion[cv.id];
-    html+=`<div class="card"><h2>Vehículo en uso</h2>${cv.fotoData?`<img class="photo" src="${cv.fotoData}">`:''}<div class="big">${esc(vehName(cv))}</div><div>${pillEstado(cv.estado)}</div><div class="muted">Recogido: ${fmt(cv.fechaRecogidaActual)}</div>${devReady?'<div class="field-alert return"><div class="ico">⚠️</div><div><b>Revise antes de confirmar</b><span>Si ha ocurrido cualquier golpe, avería, desperfecto o incidencia durante el uso, escríbalo en la casilla inferior antes de pulsar Confirmar devolución. Si no ha ocurrido nada, puede dejarla vacía.</span></div></div>':'<div class="notice">Antes de devolver, se mostrará el protocolo de devolución para su aceptación.</div>'}${devReady?openIncidentsBox(cv.id,'devolucion'):''}<label>Escriba aquí la incidencia de devolución, si existe</label><textarea id="dev_nota" placeholder="Ej: golpe, avería, desperfecto... Si no ha ocurrido ninguna incidencia, puede dejarlo vacío."></textarea><button class="btn ${devReady?'return-ready':'bad'}" onclick="devolver('${cv.id}')">${devReady?'Confirmar devolución':'Devolver vehículo'}</button></div>`;
+    html+=`<div class="card"><h2>Vehículo en uso</h2>${cv.fotoData?`<img class="photo" src="${cv.fotoData}">`:''}<div class="big">${esc(vehName(cv))}</div><div>${pillEstado(cv.estado)}</div><div class="muted">Recogido: ${fmt(cv.fechaRecogidaActual)}</div>${devReady?'<div class="field-alert return"><div class="ico">⚠️</div><div><b>Revise antes de confirmar</b><span>Si ha ocurrido cualquier golpe, avería, desperfecto o incidencia durante el uso, escríbalo en la casilla inferior antes de pulsar Confirmar devolución. Si no ha ocurrido nada, puede dejarla vacía.</span></div></div>':'<div class="notice">Antes de devolver, se mostrará el protocolo de devolución para su aceptación.</div>'}${devReady?openIncidentsBox(cv.id,'devolucion'):''}<label>Escriba aquí la incidencia de devolución, si existe</label><textarea data-draft-phase="devolucion" data-draft-vid="${esc(cv.id)}" id="dev_nota" placeholder="Ej: golpe, avería, desperfecto... Si no ha ocurrido ninguna incidencia, puede dejarlo vacío."></textarea>${devReady?mediaFields('devolucion',cv.id):''}<button class="btn ${devReady?'return-ready':'bad'}" onclick="devolver('${cv.id}')">${devReady?'Confirmar devolución':'Devolver vehículo'}</button></div>`;
   }else{
     const arr=availableVehicles();
     const selected=selectedPickupVid?arr.find(v=>v.id===selectedPickupVid):null;
@@ -267,6 +306,7 @@ function render(){
     }
   }
   app.innerHTML=html;
+  bindIncidentDrafts();
 }
 function vehicleCard(v,selected=false){
   const hoy=reservasForDate(v.id,todayISODate()).filter(r=>reservaFin(r)>Date.now());
@@ -276,7 +316,7 @@ function vehicleCard(v,selected=false){
   if(!recReady || !selected){
     return `<div class="vehicle">${v.fotoData?`<img class="photo" src="${v.fotoData}">`:''}<div class="big">${esc(vehName(v))}</div>${pillEstado(estadoVisible(v))}${reservaTxt}<div class="notice">Al pulsar recoger se mostrará el protocolo de revisión de este vehículo.</div><button class="btn ${reservadaParaOtro?'bad':'blue'}" ${reservadaParaOtro?'disabled':''} onclick="recoger('${v.id}')">${reservadaParaOtro?'Reservado para otra persona':'Recoger este vehículo'}</button></div>`;
   }
-  return `<div class="vehicle">${v.fotoData?`<img class="photo" src="${v.fotoData}">`:''}<div class="big">${esc(vehName(v))}</div>${pillEstado(estadoVisible(v))}${reservaTxt}<div class="field-alert pick"><div class="ico">⚠️</div><div><b>Revise antes de confirmar</b><span>Si observa un golpe, avería, rotura, luz fundida o anomalía previa, anótelo en la casilla inferior antes de pulsar Confirmar recogida. Si no observa nada, puede dejarla vacía.</span></div></div>${openIncidentsBox(v.id,'recogida')}<label>Escriba aquí la incidencia previa, si existe</label><textarea id="nota_${v.id}" placeholder="Ej: golpe lateral, luz fundida, rueda baja... Si no observa nada, puede dejarlo vacío."></textarea><button class="btn protocol-ready" onclick="recoger('${v.id}')">Confirmar recogida</button><button class="btn secondary" type="button" onclick="cancelPickupSelection()">Elegir otro vehículo</button></div>`;
+  return `<div class="vehicle">${v.fotoData?`<img class="photo" src="${v.fotoData}">`:''}<div class="big">${esc(vehName(v))}</div>${pillEstado(estadoVisible(v))}${reservaTxt}<div class="field-alert pick"><div class="ico">⚠️</div><div><b>Revise antes de confirmar</b><span>Si observa un golpe, avería, rotura, luz fundida o anomalía previa, anótelo en la casilla inferior antes de pulsar Confirmar recogida. Si no observa nada, puede dejarla vacía.</span></div></div>${openIncidentsBox(v.id,'recogida')}<label>Escriba aquí la incidencia previa, si existe</label><textarea data-draft-phase="recogida" data-draft-vid="${esc(v.id)}" id="nota_${v.id}" placeholder="Ej: golpe lateral, luz fundida, rueda baja... Si no observa nada, puede dejarlo vacío."></textarea>${mediaFields('recogida',v.id)}<button class="btn protocol-ready" onclick="recoger('${v.id}')">Confirmar recogida</button><button class="btn secondary" type="button" onclick="cancelPickupSelection()">Elegir otro vehículo</button></div>`;
 }
 window.recoger=async(vid)=>{
   if(actionBusy)return;
@@ -298,7 +338,9 @@ window.recoger=async(vid)=>{
     showProtocol('recogida',vid);
     return;
   }
-  const nota=($('#nota_'+vid)?.value||'').trim();
+  const draft=incidentDraft('recogida',vid);
+  const files=[...draft.files];
+  const nota=($('#nota_'+vid)?.value??draft.note??'').trim()||(files.length?'Desperfecto comunicado mediante archivos adjuntos.':'');
   setActionBusy(true,'Guardando recogida...');
   try{
     const movId=id('mov');
@@ -311,6 +353,7 @@ window.recoger=async(vid)=>{
     const latest=await fs.collection('reservas').where('vehiculoId','==',v.id).get({source:'server'});
     const hoyServidor=latest.docs.map(d=>({id:d.id,...d.data()})).filter(r=>reservaActiva(r)&&reservaEnDia(r,todayISODate())&&reservaFin(r)>Date.now());
     if(hoyServidor.some(r=>!sameReservedPerson(r,USER)))throw new Error('Existe una reserva para otra persona.');
+    const media=await stageIncidentMedia(files,'recogida',vid,movId,incId);
     await fs.runTransaction(async(tx)=>{
       const snap=await tx.get(vehRef);
       if(!snap.exists)throw new Error('El vehículo ya no existe en la base.');
@@ -322,14 +365,15 @@ window.recoger=async(vid)=>{
       if(actual.estado!=='disponible'||actual.usuarioActualId){
         throw new Error('Este vehículo ya no está disponible. Actualiza la pantalla.');
       }
-      tx.set(movRef,{id:movId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),matricula:actual.matricula||'',usuarioId:USER.id,usuarioNombre:USER.nombre,usuarioTipo:USER.tipo||'habitual',tipo:'recogida',reservaId:candidata?.id||'',fechaRegistro:fecha,origen:'terminal_movil',fecha,incidenciaTexto:nota,estadoVehiculoAntes:actual.estado,estadoVehiculoDespues:'en_servicio'});
+      tx.set(movRef,{id:movId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),matricula:actual.matricula||'',usuarioId:USER.id,usuarioNombre:USER.nombre,usuarioTipo:USER.tipo||'habitual',tipo:'recogida',reservaId:candidata?.id||'',fechaRegistro:fecha,origen:'terminal_movil',fecha,incidenciaTexto:nota,...(media.length?{incidenciaId:incId}:{}),estadoVehiculoAntes:actual.estado,estadoVehiculoDespues:'en_servicio'});
       if(incRef){
-        tx.set(incRef,{id:incId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),usuarioId:USER.id,usuarioNombre:USER.nombre,texto:nota,estado:'abierta',origen:'previa_asignacion',fecha,revisadaPorAdmin:false,...responsabilidadIncidencia(actual,USER,'previa_asignacion',fecha)});
+        tx.set(incRef,{id:incId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),usuarioId:USER.id,usuarioNombre:USER.nombre,texto:nota,estado:'abierta',origen:'previa_asignacion',fecha,revisadaPorAdmin:false,...(media.length?{media,movimientoId:movId}:{}),...responsabilidadIncidencia(actual,USER,'previa_asignacion',fecha)});
       }
       if(ref){let r={id:rs.id,...rs.data()},antes=datosReserva(r);r.usuarioRecogidaId=USER.id;r.usuarioRecogidaNombre=USER.nombre;r.fechaRecogidaReal=fecha;auditarReserva(r,'Recogida',antes,USER.nombre);tx.set(ref,r)}
       tx.update(vehRef,{reservaActualId:candidata?.id||'',estado:'en_servicio',usuarioActualId:USER.id,usuarioActualNombre:USER.nombre,fechaRecogidaActual:fecha,updatedAt:fecha});
     });
 
+    clearDraft('recogida',vid);
     const verify=await vehRef.get();
     const data=verify.exists?verify.data():{};
     if(data.estado!=='en_servicio'||data.usuarioActualId!==USER.id){
@@ -362,7 +406,9 @@ window.devolver=async(vid)=>{
     showProtocol('devolucion',vid);
     return;
   }
-  const nota=($('#dev_nota')?.value||'').trim();
+  const draft=incidentDraft('devolucion',vid);
+  const files=[...draft.files];
+  const nota=($('#dev_nota')?.value??draft.note??'').trim()||(files.length?'Desperfecto comunicado mediante archivos adjuntos.':'');
   setActionBusy(true,'Guardando devolución...');
   try{
     const movId=id('mov');
@@ -374,6 +420,7 @@ window.devolver=async(vid)=>{
     const reserva=reservaDeServicio(v,USER);
     const reservaRef=reserva?fs.collection('reservas').doc(reserva.id):null;
 
+    const media=await stageIncidentMedia(files,'devolucion',vid,movId,incId);
     await fs.runTransaction(async(tx)=>{
       const snap=await tx.get(vehRef);
       if(!snap.exists)throw new Error('El vehículo ya no existe en la base.');
@@ -382,14 +429,15 @@ window.devolver=async(vid)=>{
       if(actual.estado!=='en_servicio'||actual.usuarioActualId!==USER.id|| (actual.reservaActualId||'')!==(v.reservaActualId||'')){
         throw new Error('Este vehículo ya no figura asignado a tu usuario. Actualiza la pantalla.');
       }
-      tx.set(movRef,{id:movId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),matricula:actual.matricula||'',usuarioId:USER.id,usuarioNombre:USER.nombre,usuarioTipo:USER.tipo||'habitual',tipo:'devolucion',reservaId:actual.reservaActualId||reserva?.id||'',fechaRegistro:fecha,origen:'terminal_movil',fecha,incidenciaTexto:nota,estadoVehiculoAntes:actual.estado,estadoVehiculoDespues:'disponible'});
+      tx.set(movRef,{id:movId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),matricula:actual.matricula||'',usuarioId:USER.id,usuarioNombre:USER.nombre,usuarioTipo:USER.tipo||'habitual',tipo:'devolucion',reservaId:actual.reservaActualId||reserva?.id||'',fechaRegistro:fecha,origen:'terminal_movil',fecha,incidenciaTexto:nota,...(media.length?{incidenciaId:incId}:{}),estadoVehiculoAntes:actual.estado,estadoVehiculoDespues:'disponible'});
       if(incRef){
-        tx.set(incRef,{id:incId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),usuarioId:USER.id,usuarioNombre:USER.nombre,texto:nota,estado:'abierta',origen:'devolucion',fecha,revisadaPorAdmin:false,...responsabilidadIncidencia(actual,USER,'devolucion',fecha)});
+        tx.set(incRef,{id:incId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),usuarioId:USER.id,usuarioNombre:USER.nombre,texto:nota,estado:'abierta',origen:'devolucion',fecha,revisadaPorAdmin:false,...(media.length?{media,movimientoId:movId}:{}),...responsabilidadIncidencia(actual,USER,'devolucion',fecha)});
       }
       if(rs?.exists&&reservaActiva(rs.data())){let r={id:rs.id,...rs.data()},antes=datosReserva(r);r.estado='completada';r.fechaCompletada=fecha;r.updatedAt=fecha;auditarReserva(r,'Devolución / fin anticipado',antes,USER.nombre,{fechaReal:fecha});tx.set(reservaRef,r)}
       tx.update(vehRef,{reservaActualId:'',estado:'disponible',usuarioActualId:'',usuarioActualNombre:'',fechaRecogidaActual:'',updatedAt:fecha});
     });
 
+    clearDraft('devolucion',vid);
     const verify=await vehRef.get();
     const data=verify.exists?verify.data():{};
     if(data.estado!=='disponible'||data.usuarioActualId){
