@@ -15,7 +15,7 @@ select,input,textarea{width:100%;border:1px solid #475569;background:#0f172a;col
 textarea{min-height:100px;resize:vertical}
 .btn{width:100%;border:0;border-radius:16px;padding:16px 13px;background:#334155;color:white;font-weight:950;font-size:18px;cursor:pointer;margin-top:10px}
 .btn.ok{background:var(--ok)}.btn.warn{background:var(--warn);color:#111827}.btn.bad{background:var(--bad)}.btn.blue{background:var(--blue)}
-.hidden{display:none!important}.pill{display:inline-flex;border-radius:999px;padding:4px 9px;font-weight:900;font-size:12px}.p-disponible{background:#14532d;color:#bbf7d0}.p-en_servicio{background:#78350f;color:#fde68a}.p-reparacion,.p-no_disponible,.p-baja{background:#7f1d1d;color:#fecaca}
+.hidden{display:none!important}.pill{display:inline-flex;border-radius:999px;padding:4px 9px;font-weight:900;font-size:12px}.p-reservado{background:#78350f;color:#fde68a}.p-disponible{background:#14532d;color:#bbf7d0}.p-en_servicio{background:#78350f;color:#fde68a}.p-reparacion,.p-no_disponible,.p-baja{background:#7f1d1d;color:#fecaca}
 .photo{width:100%;height:180px;object-fit:cover;border-radius:15px;border:1px solid #475569;background:#0f172a}.vehicle{border:1px solid #475569;border-radius:16px;padding:12px;margin:10px 0;background:#111827}.big{font-size:21px;font-weight:950}
 .notice{background:#172554;border:1px solid #2563eb;border-radius:14px;padding:12px;margin:10px 0;color:#dbeafe}
 .btn:disabled{opacity:.55;cursor:not-allowed}
@@ -79,7 +79,7 @@ try{
 }catch(e){alert('No se pudo iniciar Firebase. Revisa firebase-config.js')}
 
 function nowISO(){return new Date().toISOString()}
-function todayISODate(){return new Date().toISOString().slice(0,10)}
+function todayISODate(){let d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function id(p){return p+'_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,7)}
 function esc(s){return String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
 function fmt(x){if(!x)return '';let d=new Date(x);return isNaN(d)?'':d.toLocaleString('es-ES')}
@@ -141,12 +141,21 @@ function showProtocol(tipo,vid){
 }
 
 function vehName(v){return [v.modelo,v.matricula].filter(Boolean).join(' · ')||'Vehículo'}
-function labelEstado(e){return ({disponible:'Disponible',en_servicio:'En servicio',reparacion:'En reparación',no_disponible:'No disponible',baja:'Baja'})[e]||e||'Sin estado'}
+function labelEstado(e){return ({disponible:'Disponible',reservado:'Reservado',en_servicio:'En servicio',reparacion:'En reparación',no_disponible:'No disponible',baja:'Baja'})[e]||e||'Sin estado'}
 function pillEstado(e){return `<span class="pill p-${esc(e||'no_disponible')}">${labelEstado(e)}</span>`}
 function reservaActiva(r){return r&&r.estado!=='cancelada'&&r.estado!=='completada'}
-function reservasForDate(vehiculoId,fecha){return (DB.reservas||[]).filter(r=>r.vehiculoId===vehiculoId&&reservaActiva(r)&&r.fecha===fecha)}
-function sameReservedPerson(r,u){if(!r||!u)return false;if(r.personaId&&r.personaId===u.id)return true;return String(r.personaNombre||'').trim().toLowerCase()===String(u.nombre||'').trim().toLowerCase()}
-function completarReservaDevolucion(v,u){let arr=(DB.reservas||[]).filter(r=>r.vehiculoId===v.id&&reservaActiva(r)&&r.fecha===todayISODate()&&sameReservedPerson(r,u)).sort((a,b)=>(a.horaRecogida||'').localeCompare(b.horaRecogida||''));if(arr.length){arr[0].estado='completada';arr[0].fechaCompletada=nowISO();return arr[0]}return null}
+function reservaInicio(r){return new Date(r.fecha+'T'+(r.horaRecogida||'00:00')).getTime()}
+function reservaFin(r){if(r.fechaHasta&&r.horaHasta)return new Date(r.fechaHasta+'T'+r.horaHasta).getTime();let d=new Date(r.fecha+'T00:00');d.setDate(d.getDate()+1);return d.getTime()}
+function solapan(a,b,c,d){return a<d&&c<b}
+function reservaEnDia(r,fecha){let d=new Date(fecha+'T00:00'),f=new Date(d);f.setDate(f.getDate()+1);return solapan(reservaInicio(r),reservaFin(r),+d,+f)}
+function reservasForDate(vehiculoId,fecha){return DB.reservas.filter(r=>r.vehiculoId===vehiculoId&&reservaActiva(r)&&reservaEnDia(r,fecha))}
+function reservasEnInstante(vid,fecha){let n=+new Date(fecha);return DB.reservas.filter(r=>r.vehiculoId===vid&&reservaActiva(r)&&reservaInicio(r)<=n&&n<reservaFin(r))}
+function estadoVisible(v){return v.estado==='disponible'&&v.activo!==false&&reservasEnInstante(v.id,new Date()).length?'reservado':v.estado}
+function sameReservedPerson(r,u){if(!r||!u)return false;if(r.personaId)return r.personaId===u.id;return String(r.personaNombre||'').trim().toLowerCase()===String(u.nombre||'').trim().toLowerCase()}
+function reservaDeServicio(v,u){if(v.reservaActualId)return DB.reservas.find(r=>r.id===v.reservaActualId&&reservaActiva(r))||null;let fecha=v.fechaRecogidaActual;if(!fecha)return null;let exact=reservasEnInstante(v.id,fecha).filter(r=>sameReservedPerson(r,u));if(exact.length===1)return exact[0];if(exact.length>1)return null;let d=new Date(fecha),local=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');let legacy=reservasForDate(v.id,local).filter(r=>!r.fechaHasta&&sameReservedPerson(r,u));return legacy.length===1?legacy[0]:null}
+function auditarReserva(r,accion,antes,actor='Central',extra={}){let evento={id:id('aud'),accion,actor,fechaRegistro:nowISO(),antes:antes||null,despues:datosReserva(r),...extra};r.historial=[...(r.historial||[]),evento];return evento}
+function datosReserva(r){if(!r)return null;let {historial,...datos}=r;return JSON.parse(JSON.stringify(datos))}
+
 function addInc(v,u,txt,origen){DB.incidencias.push({id:id('inc'),vehiculoId:v.id,vehiculoNombre:vehName(v),usuarioId:u?.id||'',usuarioNombre:u?.nombre||'',texto:txt,estado:'abierta',origen,fecha:nowISO(),revisadaPorAdmin:false,...responsabilidadIncidencia(v,u,origen,nowISO())})}
 const RESPONSABILIDAD_IMPL_DESDE='2026-08-10T10:34:00.000Z';
 function ultimoUsuarioAnteriorVehiculo(vehiculoId,fechaRef){
@@ -208,24 +217,6 @@ function startRealtime(){
   }catch(e){console.error(e);$('#loading').innerHTML='Error cargando datos de Firestore.'}
 }
 async function loadFirestore(){startRealtime()}
-async function syncFirestore(){
-  if(!fs||syncing||!dbReady){ if(!dbReady) console.warn('Firestore todavía está cargando; guardado omitido.'); return; }
-  syncing=true;
-  try{
-    for(const col of COLLECTIONS){
-      const arr=Array.isArray(DB[col])?DB[col]:[];
-      const snap=await fs.collection(col).get();
-      const batch=fs.batch();
-      const ids=new Set(arr.map(x=>x.id).filter(Boolean));
-      snap.docs.forEach(d=>{if(!ids.has(d.id))batch.delete(d.ref)});
-      arr.forEach(item=>{if(!item.id)item.id=id(col.slice(0,3)); batch.set(fs.collection(col).doc(item.id),{...item},{merge:false});});
-      await batch.commit();
-    }
-  }catch(e){console.error(e);alert('Error guardando en Firestore.')}
-  finally{syncing=false}
-}
-function save(){render();syncFirestore();}
-
 function currentVehicle(){
   if(!USER)return null;
   return DB.vehiculos.find(v=>v.usuarioActualId===USER.id&&v.estado==='en_servicio')||null;
@@ -285,14 +276,14 @@ function render(){
   app.innerHTML=html;
 }
 function vehicleCard(v,selected=false){
-  const hoy=reservasForDate(v.id,todayISODate());
-  const reservadaParaOtro=hoy.length&&!hoy.some(r=>sameReservedPerson(r,USER));
+  const hoy=reservasForDate(v.id,todayISODate()).filter(r=>reservaFin(r)>Date.now());
+  const reservadaParaOtro=hoy.some(r=>!sameReservedPerson(r,USER));
   const reservaTxt=hoy.length?`<div class="notice"><b>Reservas hoy:</b><br>${hoy.map(r=>(r.horaRecogida?r.horaRecogida+' · ':'')+esc(r.personaNombre||'')).join('<br>')}</div>`:'';
   const recReady=!!protocolAccepted.recogida[v.id];
   if(!recReady || !selected){
-    return `<div class="vehicle">${v.fotoData?`<img class="photo" src="${v.fotoData}">`:''}<div class="big">${esc(vehName(v))}</div>${pillEstado(v.estado)}${reservaTxt}<div class="notice">Al pulsar recoger se mostrará el protocolo de revisión de este vehículo.</div><button class="btn ${reservadaParaOtro?'bad':'blue'}" ${reservadaParaOtro?'disabled':''} onclick="recoger('${v.id}')">${reservadaParaOtro?'Reservado para otra persona':'Recoger este vehículo'}</button></div>`;
+    return `<div class="vehicle">${v.fotoData?`<img class="photo" src="${v.fotoData}">`:''}<div class="big">${esc(vehName(v))}</div>${pillEstado(estadoVisible(v))}${reservaTxt}<div class="notice">Al pulsar recoger se mostrará el protocolo de revisión de este vehículo.</div><button class="btn ${reservadaParaOtro?'bad':'blue'}" ${reservadaParaOtro?'disabled':''} onclick="recoger('${v.id}')">${reservadaParaOtro?'Reservado para otra persona':'Recoger este vehículo'}</button></div>`;
   }
-  return `<div class="vehicle">${v.fotoData?`<img class="photo" src="${v.fotoData}">`:''}<div class="big">${esc(vehName(v))}</div>${pillEstado(v.estado)}${reservaTxt}<div class="field-alert pick"><div class="ico">⚠️</div><div><b>Revise antes de confirmar</b><span>Si observa un golpe, avería, rotura, luz fundida o anomalía previa, anótelo en la casilla inferior antes de pulsar Confirmar recogida. Si no observa nada, puede dejarla vacía.</span></div></div>${openIncidentsBox(v.id,'recogida')}<label>Escriba aquí la incidencia previa, si existe</label><textarea id="nota_${v.id}" placeholder="Ej: golpe lateral, luz fundida, rueda baja... Si no observa nada, puede dejarlo vacío."></textarea><button class="btn protocol-ready" onclick="recoger('${v.id}')">Confirmar recogida</button><button class="btn secondary" type="button" onclick="cancelPickupSelection()">Elegir otro vehículo</button></div>`;
+  return `<div class="vehicle">${v.fotoData?`<img class="photo" src="${v.fotoData}">`:''}<div class="big">${esc(vehName(v))}</div>${pillEstado(estadoVisible(v))}${reservaTxt}<div class="field-alert pick"><div class="ico">⚠️</div><div><b>Revise antes de confirmar</b><span>Si observa un golpe, avería, rotura, luz fundida o anomalía previa, anótelo en la casilla inferior antes de pulsar Confirmar recogida. Si no observa nada, puede dejarla vacía.</span></div></div>${openIncidentsBox(v.id,'recogida')}<label>Escriba aquí la incidencia previa, si existe</label><textarea id="nota_${v.id}" placeholder="Ej: golpe lateral, luz fundida, rueda baja... Si no observa nada, puede dejarlo vacío."></textarea><button class="btn protocol-ready" onclick="recoger('${v.id}')">Confirmar recogida</button><button class="btn secondary" type="button" onclick="cancelPickupSelection()">Elegir otro vehículo</button></div>`;
 }
 window.recoger=async(vid)=>{
   if(actionBusy)return;
@@ -310,8 +301,8 @@ window.recoger=async(vid)=>{
     return;
   }
   if(v.estado!=='disponible'||v.usuarioActualId){alert('Este vehículo ya no está disponible.');render();return}
-  const reservasHoy=reservasForDate(v.id,todayISODate());
-  if(reservasHoy.length&&!reservasHoy.some(r=>sameReservedPerson(r,USER))){
+  const reservasHoy=reservasForDate(v.id,todayISODate()).filter(r=>reservaFin(r)>Date.now());
+  if(reservasHoy.some(r=>!sameReservedPerson(r,USER))){
     alert('Este vehículo está reservado hoy para otra persona.');return;
   }
   if(!protocolAccepted.recogida[vid]){
@@ -328,18 +319,26 @@ window.recoger=async(vid)=>{
     const movRef=fs.collection('movimientos').doc(movId);
     const incRef=incId?fs.collection('incidencias').doc(incId):null;
 
+    const latest=await fs.collection('reservas').where('vehiculoId','==',v.id).get({source:'server'});
+    const hoyServidor=latest.docs.map(d=>({id:d.id,...d.data()})).filter(r=>reservaActiva(r)&&reservaEnDia(r,todayISODate())&&reservaFin(r)>Date.now());
+    if(hoyServidor.some(r=>!sameReservedPerson(r,USER)))throw new Error('Existe una reserva para otra persona.');
     await fs.runTransaction(async(tx)=>{
       const snap=await tx.get(vehRef);
       if(!snap.exists)throw new Error('El vehículo ya no existe en la base.');
       const actual={id:snap.id,...snap.data()};
+      if((actual.revisionReservas||'')!==(v.revisionReservas||''))throw new Error('Las reservas han cambiado. Actualiza la pantalla.');
+      const candidata=hoyServidor.find(r=>reservaInicio(r)<=+new Date(fecha)&&+new Date(fecha)<reservaFin(r))||hoyServidor.filter(r=>reservaInicio(r)>+new Date(fecha)).sort((a,b)=>reservaInicio(a)-reservaInicio(b))[0];
+      const ref=candidata?fs.collection('reservas').doc(candidata.id):null;const rs=ref?await tx.get(ref):null;
+      if(ref&&(!rs.exists||!reservaActiva(rs.data())||!sameReservedPerson(rs.data(),USER)))throw new Error('La reserva ha cambiado.');
       if(actual.estado!=='disponible'||actual.usuarioActualId){
         throw new Error('Este vehículo ya no está disponible. Actualiza la pantalla.');
       }
-      tx.set(movRef,{id:movId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),matricula:actual.matricula||'',usuarioId:USER.id,usuarioNombre:USER.nombre,usuarioTipo:USER.tipo||'habitual',tipo:'recogida',origen:'terminal_movil',fecha,incidenciaTexto:nota,estadoVehiculoAntes:actual.estado,estadoVehiculoDespues:'en_servicio'});
+      tx.set(movRef,{id:movId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),matricula:actual.matricula||'',usuarioId:USER.id,usuarioNombre:USER.nombre,usuarioTipo:USER.tipo||'habitual',tipo:'recogida',reservaId:candidata?.id||'',fechaRegistro:fecha,origen:'terminal_movil',fecha,incidenciaTexto:nota,estadoVehiculoAntes:actual.estado,estadoVehiculoDespues:'en_servicio'});
       if(incRef){
         tx.set(incRef,{id:incId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),usuarioId:USER.id,usuarioNombre:USER.nombre,texto:nota,estado:'abierta',origen:'previa_asignacion',fecha,revisadaPorAdmin:false,...responsabilidadIncidencia(actual,USER,'previa_asignacion',fecha)});
       }
-      tx.update(vehRef,{estado:'en_servicio',usuarioActualId:USER.id,usuarioActualNombre:USER.nombre,fechaRecogidaActual:fecha,updatedAt:fecha});
+      if(ref){let r={id:rs.id,...rs.data()},antes=datosReserva(r);r.usuarioRecogidaId=USER.id;r.usuarioRecogidaNombre=USER.nombre;r.fechaRecogidaReal=fecha;auditarReserva(r,'Recogida',antes,USER.nombre);tx.set(ref,r)}
+      tx.update(vehRef,{reservaActualId:candidata?.id||'',estado:'en_servicio',usuarioActualId:USER.id,usuarioActualNombre:USER.nombre,fechaRecogidaActual:fecha,updatedAt:fecha});
     });
 
     const verify=await vehRef.get();
@@ -387,24 +386,23 @@ window.devolver=async(vid)=>{
     const vehRef=fs.collection('vehiculos').doc(v.id);
     const movRef=fs.collection('movimientos').doc(movId);
     const incRef=incId?fs.collection('incidencias').doc(incId):null;
-    const reserva=(DB.reservas||[]).filter(r=>r.vehiculoId===v.id&&reservaActiva(r)&&r.fecha===todayISODate()&&sameReservedPerson(r,USER)).sort((a,b)=>(a.horaRecogida||'').localeCompare(b.horaRecogida||''))[0]||null;
+    const reserva=reservaDeServicio(v,USER);
     const reservaRef=reserva?fs.collection('reservas').doc(reserva.id):null;
 
     await fs.runTransaction(async(tx)=>{
       const snap=await tx.get(vehRef);
       if(!snap.exists)throw new Error('El vehículo ya no existe en la base.');
       const actual={id:snap.id,...snap.data()};
-      if(actual.estado!=='en_servicio'||actual.usuarioActualId!==USER.id){
+      const rs=reservaRef?await tx.get(reservaRef):null;
+      if(actual.estado!=='en_servicio'||actual.usuarioActualId!==USER.id|| (actual.reservaActualId||'')!==(v.reservaActualId||'')){
         throw new Error('Este vehículo ya no figura asignado a tu usuario. Actualiza la pantalla.');
       }
-      tx.set(movRef,{id:movId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),matricula:actual.matricula||'',usuarioId:USER.id,usuarioNombre:USER.nombre,usuarioTipo:USER.tipo||'habitual',tipo:'devolucion',origen:'terminal_movil',fecha,incidenciaTexto:nota,estadoVehiculoAntes:actual.estado,estadoVehiculoDespues:'disponible'});
+      tx.set(movRef,{id:movId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),matricula:actual.matricula||'',usuarioId:USER.id,usuarioNombre:USER.nombre,usuarioTipo:USER.tipo||'habitual',tipo:'devolucion',reservaId:actual.reservaActualId||reserva?.id||'',fechaRegistro:fecha,origen:'terminal_movil',fecha,incidenciaTexto:nota,estadoVehiculoAntes:actual.estado,estadoVehiculoDespues:'disponible'});
       if(incRef){
         tx.set(incRef,{id:incId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),usuarioId:USER.id,usuarioNombre:USER.nombre,texto:nota,estado:'abierta',origen:'devolucion',fecha,revisadaPorAdmin:false,...responsabilidadIncidencia(actual,USER,'devolucion',fecha)});
       }
-      if(reservaRef){
-        tx.update(reservaRef,{estado:'completada',fechaCompletada:fecha,updatedAt:fecha});
-      }
-      tx.update(vehRef,{estado:'disponible',usuarioActualId:'',usuarioActualNombre:'',fechaRecogidaActual:'',updatedAt:fecha});
+      if(rs?.exists&&reservaActiva(rs.data())){let r={id:rs.id,...rs.data()},antes=datosReserva(r);r.estado='completada';r.fechaCompletada=fecha;r.updatedAt=fecha;auditarReserva(r,'Devolución / fin anticipado',antes,USER.nombre,{fechaReal:fecha});tx.set(reservaRef,r)}
+      tx.update(vehRef,{reservaActualId:'',estado:'disponible',usuarioActualId:'',usuarioActualNombre:'',fechaRecogidaActual:'',updatedAt:fecha});
     });
 
     const verify=await vehRef.get();
