@@ -35,3 +35,12 @@ CREATE TABLE IF NOT EXISTS vk_r01_enrollments (
  sector TEXT, actor TEXT NOT NULL, expires_at TEXT NOT NULL,
  consumed_at TEXT, device_id TEXT
 );
+
+-- R02: limit new uploads per UID even if files are deleted. Retries reuse their reservation.
+CREATE INDEX IF NOT EXISTS vk_r02_daily_idx ON vk_r01_files(sector,created_at);
+CREATE TRIGGER IF NOT EXISTS vk_r02_daily BEFORE INSERT ON vk_r01_files BEGIN
+ SELECT CASE WHEN (SELECT count(*) FROM vk_r01_files WHERE sector=NEW.sector AND created_at>=substr(NEW.created_at,1,10)||'T00:00:00.000Z')>=24
+ THEN RAISE(ABORT,'quota_daily') END;
+ SELECT CASE WHEN (SELECT coalesce(sum(bytes),0) FROM vk_r01_files WHERE sector=NEW.sector AND created_at>=substr(NEW.created_at,1,10)||'T00:00:00.000Z')+NEW.bytes>62914560
+ THEN RAISE(ABORT,'quota_daily') END;
+END;
