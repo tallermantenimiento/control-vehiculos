@@ -16,8 +16,7 @@ async function identity(digest,env){
  let entries;try{entries=JSON.parse(env.MEDIA_KEYS_JSON||'{}');}catch{throw new HttpError(503,'Configuración multimedia incompleta.');}
  let entry=Object.hasOwn(entries,digest)?entries[digest]:null;
  if(!entry)entry=await env.MEDIA.prepare('SELECT role,sector,actor FROM vk_r01_devices WHERE token_hash=? AND revoked_at IS NULL').bind(digest).first();
- requireThat(entry&&['central','terminal'].includes(entry.role)&&typeof entry.actor==='string'&&entry.actor.length>0&&entry.actor.length<=100,401,'Clave multimedia no válida.');
- if(entry.role==='terminal')requireThat(validSector(entry.sector),401,'Usuario no autorizado.');
+ requireThat(entry&&entry.role==='central'&&typeof entry.actor==='string'&&entry.actor.length>0&&entry.actor.length<=100,401,'Clave multimedia no válida.');
  return {...entry,digest};
 }
 async function authorize(req,env){
@@ -31,9 +30,8 @@ async function bodyJSON(req,max=2048){
 }
 async function enroll(req,env){
  const data=await bodyJSON(req);
- requireThat(/^vk-enroll-[a-f0-9]{64}$/.test(data?.code||'')&&['central','terminal'].includes(data?.mode),401,'Código de alta no válido o caducado.');
- const sector=data.mode==='terminal'?data.sector:null;
- requireThat(data.mode==='central'||validSector(sector),400,'Usuario no válido.');
+ requireThat(/^vk-enroll-[a-f0-9]{64}$/.test(data?.code||'')&&data?.mode==='central',401,'Código de alta no válido o caducado.');
+ const sector=null;
  const digest=await hash(data.code),token=randomToken('vk-device-'),tokenHash=await hash(token),id=crypto.randomUUID(),now=new Date().toISOString();
  const db=env.MEDIA;
  await db.batch([
@@ -59,9 +57,14 @@ export function makeIncidentVerifier(fetcher=fetch){
    requireThat(res.ok,503,'Firebase no permite verificar la incidencia con sus reglas actuales.');
    const doc=await res.json();requireThat(doc.name===name,403,'Registro no válido.');return doc.fields||{};
   }
-  const [incident,user]=await Promise.all([get('incidencias',id,['usuarioId','multimediaPrevista','origen']),get('usuarios',uid,['tipo','activo','accesoApp'])]);
+  const [incident,user]=await Promise.all([get('incidencias',id,['usuarioId','vehiculoId','movimientoId','multimediaPrevista','origen']),get('usuarios',uid,['tipo','activo','accesoApp'])]);
   requireThat(incident.usuarioId?.stringValue===uid&&incident.multimediaPrevista?.booleanValue===true&&['previa_asignacion','devolucion'].includes(incident.origen?.stringValue),403,'Incidencia no autorizada.');
   requireThat(user.tipo?.stringValue==='habitual'&&user.accesoApp?.booleanValue!==false&&user.activo?.booleanValue!==false,403,'Usuario no autorizado.');
+  const movementId=incident.movimientoId?.stringValue, vehicleId=incident.vehiculoId?.stringValue;
+  requireThat(IDENT.test(movementId||'')&&IDENT.test(vehicleId||''),403,'Vinculación de incidencia no válida.');
+  const movement=await get('movimientos',movementId,['usuarioId','vehiculoId','tipo','origen']);
+  const expected=incident.origen?.stringValue==='devolucion'?'devolucion':'recogida';
+  requireThat(movement.usuarioId?.stringValue===uid&&movement.vehiculoId?.stringValue===vehicleId&&movement.tipo?.stringValue===expected&&movement.origen?.stringValue==='terminal_movil',403,'Movimiento no autorizado.');
   return true;
  };
 }
@@ -91,15 +94,21 @@ export function makeHandler({verify=verifyIncident}={}){
    if(!url.pathname.startsWith('/api/'))return json({error:'No encontrado.'},404);
    requireThat(!req.headers.get('Origin')||req.headers.get('Origin')===url.origin,403,'Origen no autorizado.');
    if(url.pathname==='/api/enroll'&&req.method==='POST')return await enroll(req,env);
-   const user=await authorize(req,env);
-   if(url.pathname==='/api/session'&&req.method==='GET')return json({role:user.role,sector:user.sector||null,actor:user.actor});
+   if(url.pathname==='/api/session'&&req.method==='GET'){const admin=await authorize(req,env);return json({role:admin.role,actor:admin.actor});}
    const [,api,resource,rawSector,order,id,part,extra]=url.pathname.split('/');
    let sector;try{sector=decodeURIComponent(rawSector||'')}catch{throw new HttpError(400,'Usuario no válido.');}
-   requireThat(api==='api'&&resource==='incidents'&&!extra&&validSector(sector)&&IDENT.test(order||''),404,'Ruta no válida.');
-   if(user.role==='terminal'){
-    requireThat(user.sector===sector,403,'Usuario no autorizado.');
-    requireThat(['POST','PUT','PATCH'].includes(req.method)&&id,403,'Las terminales solo pueden adjuntar archivos.');
-   }
+   requireThat(api==='api'&&resource==='incidents'&&!extra&&IDENT.test(sector)&&IDENT.test(order||''),404,'Ruta no válida.');
+   const isUpload=['POST','PUT','PATCH'].includes(req.method)&&!!id;
+   // Same standing access model as VEKTRA: public UID permits upload only, never read/delete.
+   // Never interpret the UID as a secret or grant Central privileges from it.
+   let user;
+   if(isUpload&&!req.headers.has('Authorization')){
+    requireThat(env.TERMINAL_UPLOAD_MODE==='existing-link',503,'Envío desde terminal aún no habilitado.');
+    requireThat(UUID.test(id),400,'Identificador incorrecto.');
+    requireThat(req.headers.get('X-Vektra-Upload')==='1',403,'Petición de subida no válida.');
+    await verify(env,sector,order);
+    user={role:'terminal',sector,actor:'terminal:'+sector};
+   }else{user=await authorize(req,env);}
    if(id)requireThat(UUID.test(id),400,'Identificador incorrecto.');
    const db=env.MEDIA;
    const lookup=()=>db.prepare('SELECT * FROM vk_r01_files WHERE id=? AND sector=? AND order_id=?').bind(id,sector,order).first();
@@ -107,7 +116,6 @@ export function makeHandler({verify=verifyIncident}={}){
    const now=new Date().toISOString();
    if(req.method==='POST'&&id&&part===undefined){
     requireThat(user.role==='terminal',403,'Solo terminales autorizados pueden adjuntar.');
-    await verify(env,sector,order);
     const raw=await readBounded(req,2048);
     let meta;try{meta=JSON.parse(new TextDecoder().decode(raw));}catch{throw new HttpError(400,'Metadatos no válidos.');}
     const mime=meta.mime;
@@ -120,7 +128,7 @@ export function makeHandler({verify=verifyIncident}={}){
     const same=x=>owner(x)&&!x.deleted_at&&x.name===name&&x.mime===mime&&x.bytes===size;
     if(old){requireThat(same(old),409,'Identificador ya utilizado.');return json({ok:true,id});}
     try{await db.batch([db.prepare('INSERT INTO vk_r01_files(id,sector,order_id,name,mime,bytes,actor,role,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,sector,order,name,mime,size,user.actor,user.role,now,new Date(Date.now()+3600000).toISOString())]);}
-    catch(e){if(/order_sector_mismatch/.test(String(e)))throw new HttpError(409,'Incidencia ya vinculada a otro usuario. Central debe revisar la vinculación.');if(/quota_total|quota_order/.test(String(e)))throw new HttpError(409,'Límite multimedia alcanzado. Central debe liberar espacio.');if(same(await lookup()))return json({ok:true,id});throw e;}
+    catch(e){if(/order_sector_mismatch/.test(String(e)))throw new HttpError(409,'Incidencia ya vinculada a otro usuario. Central debe revisar la vinculación.');if(/quota_daily/.test(String(e)))throw new HttpError(429,'Límite diario de adjuntos alcanzado para este usuario.');if(/quota_total|quota_order/.test(String(e)))throw new HttpError(409,'Límite multimedia alcanzado. Central debe liberar espacio.');if(same(await lookup()))return json({ok:true,id});throw e;}
     return json({ok:true,id},201);
    }
    if(req.method==='PUT'&&id&&part!==undefined){
@@ -145,7 +153,6 @@ export function makeHandler({verify=verifyIncident}={}){
     requireThat(user.role==='terminal',403,'Solo terminales autorizados pueden adjuntar.');
     const item=await lookup();requireThat(owner(item)&&!item.deleted_at,404,'Carga no disponible.');
     if(item.ready)return json({ok:true,id});
-    await verify(env,sector,order);
     requireThat(item.expires_at>now,409,'La carga ha caducado.');
     await db.batch([db.prepare('UPDATE vk_r01_files SET ready=1 WHERE id=? AND ready=0 AND deleted_at IS NULL AND expires_at>? AND (SELECT count(*) FROM vk_r01_chunks WHERE media_id=?)=? AND (SELECT sum(length(data)) FROM vk_r01_chunks WHERE media_id=?)=bytes').bind(id,now,id,Math.ceil(item.bytes/CHUNK),id)]);
     const saved=await lookup();requireThat(saved?.ready&&!saved.deleted_at,409,'Faltan fragmentos. Reintenta el envío.');
