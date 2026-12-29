@@ -15,7 +15,7 @@ const randomToken=prefix=>prefix+hex(crypto.getRandomValues(new Uint8Array(32)))
 async function identity(digest,env){
  let entries;try{entries=JSON.parse(env.MEDIA_KEYS_JSON||'{}');}catch{throw new HttpError(503,'Configuración multimedia incompleta.');}
  let entry=Object.hasOwn(entries,digest)?entries[digest]:null;
- if(!entry)entry=await env.MEDIA.prepare('SELECT role,sector,actor FROM media_devices WHERE token_hash=? AND revoked_at IS NULL').bind(digest).first();
+ if(!entry)entry=await env.MEDIA.prepare('SELECT role,sector,actor FROM vk_r01_devices WHERE token_hash=? AND revoked_at IS NULL').bind(digest).first();
  requireThat(entry&&['central','terminal'].includes(entry.role)&&typeof entry.actor==='string'&&entry.actor.length>0&&entry.actor.length<=100,401,'Clave multimedia no válida.');
  if(entry.role==='terminal')requireThat(validSector(entry.sector),401,'Usuario no autorizado.');
  return {...entry,digest};
@@ -37,10 +37,10 @@ async function enroll(req,env){
  const digest=await hash(data.code),token=randomToken('vk-device-'),tokenHash=await hash(token),id=crypto.randomUUID(),now=new Date().toISOString();
  const db=env.MEDIA;
  await db.batch([
-  db.prepare("UPDATE media_enrollments SET consumed_at=?,device_id=? WHERE code_hash=? AND role=? AND (role='central' OR sector=?) AND consumed_at IS NULL AND expires_at>?").bind(now,id,digest,data.mode,sector,now),
-  db.prepare('INSERT INTO media_devices(id,token_hash,role,sector,actor,created_at) SELECT ?,?,role,sector,actor,? FROM media_enrollments WHERE code_hash=? AND device_id=? AND consumed_at=?').bind(id,tokenHash,now,digest,id,now)
+  db.prepare("UPDATE vk_r01_enrollments SET consumed_at=?,device_id=? WHERE code_hash=? AND role=? AND (role='central' OR sector=?) AND consumed_at IS NULL AND expires_at>?").bind(now,id,digest,data.mode,sector,now),
+  db.prepare('INSERT INTO vk_r01_devices(id,token_hash,role,sector,actor,created_at) SELECT ?,?,role,sector,actor,? FROM vk_r01_enrollments WHERE code_hash=? AND device_id=? AND consumed_at=?').bind(id,tokenHash,now,digest,id,now)
  ]);
- const created=await db.prepare('SELECT id FROM media_devices WHERE id=? AND token_hash=?').bind(id,tokenHash).first();
+ const created=await db.prepare('SELECT id FROM vk_r01_devices WHERE id=? AND token_hash=?').bind(id,tokenHash).first();
  requireThat(created,401,'Código de alta no válido para este dispositivo, ya utilizado o caducado.');
  return json({token});
 }
@@ -102,7 +102,7 @@ export function makeHandler({verify=verifyIncident}={}){
    }
    if(id)requireThat(UUID.test(id),400,'Identificador incorrecto.');
    const db=env.MEDIA;
-   const lookup=()=>db.prepare('SELECT * FROM media WHERE id=? AND sector=? AND order_id=?').bind(id,sector,order).first();
+   const lookup=()=>db.prepare('SELECT * FROM vk_r01_files WHERE id=? AND sector=? AND order_id=?').bind(id,sector,order).first();
    const owner=item=>item&&item.actor===user.actor&&item.role===user.role;
    const now=new Date().toISOString();
    if(req.method==='POST'&&id&&part===undefined){
@@ -115,11 +115,11 @@ export function makeHandler({verify=verifyIncident}={}){
     const size=meta.bytes;requireThat(Number.isSafeInteger(size)&&size>0&&size<=(mime.startsWith('image/')?5*1024*1024:LIMIT),413,'Archivo demasiado grande o vacío.');
     const name=String(meta.name||'archivo').replace(/[\x00-\x1f\x7f/\\]/g,'_').slice(0,180)||'archivo';
     // Elimina fragmentos de reservas abandonadas, manteniendo su rastro.
-    await db.batch([db.prepare('DELETE FROM media_chunks WHERE media_id IN (SELECT id FROM media WHERE ready=0 AND deleted_at IS NULL AND expires_at<?)').bind(now),db.prepare("UPDATE media SET deleted_at=?,deleted_by='Sistema: carga caducada' WHERE ready=0 AND deleted_at IS NULL AND expires_at<?").bind(now,now)]);
+    await db.batch([db.prepare('DELETE FROM vk_r01_chunks WHERE media_id IN (SELECT id FROM vk_r01_files WHERE ready=0 AND deleted_at IS NULL AND expires_at<?)').bind(now),db.prepare("UPDATE vk_r01_files SET deleted_at=?,deleted_by='Sistema: carga caducada' WHERE ready=0 AND deleted_at IS NULL AND expires_at<?").bind(now,now)]);
     const old=await lookup();
     const same=x=>owner(x)&&!x.deleted_at&&x.name===name&&x.mime===mime&&x.bytes===size;
     if(old){requireThat(same(old),409,'Identificador ya utilizado.');return json({ok:true,id});}
-    try{await db.batch([db.prepare('INSERT INTO media(id,sector,order_id,name,mime,bytes,actor,role,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,sector,order,name,mime,size,user.actor,user.role,now,new Date(Date.now()+3600000).toISOString())]);}
+    try{await db.batch([db.prepare('INSERT INTO vk_r01_files(id,sector,order_id,name,mime,bytes,actor,role,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,sector,order,name,mime,size,user.actor,user.role,now,new Date(Date.now()+3600000).toISOString())]);}
     catch(e){if(/order_sector_mismatch/.test(String(e)))throw new HttpError(409,'Incidencia ya vinculada a otro usuario. Central debe revisar la vinculación.');if(/quota_total|quota_order/.test(String(e)))throw new HttpError(409,'Límite multimedia alcanzado. Central debe liberar espacio.');if(same(await lookup()))return json({ok:true,id});throw e;}
     return json({ok:true,id},201);
    }
@@ -132,12 +132,12 @@ export function makeHandler({verify=verifyIncident}={}){
     requireThat(bytes.length===Math.min(CHUNK,item.bytes-seq*CHUNK),400,'Tamaño de fragmento incorrecto.');
     if(seq===0)requireThat(checkMime(item.mime,bytes),415,'El contenido no coincide con el tipo de archivo.');
     const digest=await hash(bytes);
-    const existing=await db.prepare('SELECT sha256 FROM media_chunks WHERE media_id=? AND seq=?').bind(id,seq).first();
+    const existing=await db.prepare('SELECT sha256 FROM vk_r01_chunks WHERE media_id=? AND seq=?').bind(id,seq).first();
     if(existing){requireThat(existing.sha256===digest,409,'Fragmento diferente al anterior.');return json({ok:true});}
     requireThat(!item.ready,409,'Archivo cerrado.');
     // Inserción condicionada en SQL: no se recrean fragmentos tras una eliminación concurrente.
-    await db.batch([db.prepare('INSERT OR IGNORE INTO media_chunks(media_id,seq,data,sha256) SELECT id,?,?,? FROM media WHERE id=? AND ready=0 AND deleted_at IS NULL AND expires_at>?').bind(seq,bytes.buffer,digest,id,now)]);
-    const inserted=await db.prepare('SELECT sha256 FROM media_chunks WHERE media_id=? AND seq=?').bind(id,seq).first();
+    await db.batch([db.prepare('INSERT OR IGNORE INTO vk_r01_chunks(media_id,seq,data,sha256) SELECT id,?,?,? FROM vk_r01_files WHERE id=? AND ready=0 AND deleted_at IS NULL AND expires_at>?').bind(seq,bytes.buffer,digest,id,now)]);
+    const inserted=await db.prepare('SELECT sha256 FROM vk_r01_chunks WHERE media_id=? AND seq=?').bind(id,seq).first();
     requireThat(inserted?.sha256===digest,409,'La carga ya no está disponible.');
     return json({ok:true});
    }
@@ -147,26 +147,26 @@ export function makeHandler({verify=verifyIncident}={}){
     if(item.ready)return json({ok:true,id});
     await verify(env,sector,order);
     requireThat(item.expires_at>now,409,'La carga ha caducado.');
-    await db.batch([db.prepare('UPDATE media SET ready=1 WHERE id=? AND ready=0 AND deleted_at IS NULL AND expires_at>? AND (SELECT count(*) FROM media_chunks WHERE media_id=?)=? AND (SELECT sum(length(data)) FROM media_chunks WHERE media_id=?)=bytes').bind(id,now,id,Math.ceil(item.bytes/CHUNK),id)]);
+    await db.batch([db.prepare('UPDATE vk_r01_files SET ready=1 WHERE id=? AND ready=0 AND deleted_at IS NULL AND expires_at>? AND (SELECT count(*) FROM vk_r01_chunks WHERE media_id=?)=? AND (SELECT sum(length(data)) FROM vk_r01_chunks WHERE media_id=?)=bytes').bind(id,now,id,Math.ceil(item.bytes/CHUNK),id)]);
     const saved=await lookup();requireThat(saved?.ready&&!saved.deleted_at,409,'Faltan fragmentos. Reintenta el envío.');
     return json({ok:true,id});
    }
    requireThat(user.role==='central',403,'Solo Central puede consultar los archivos.');
    if(req.method==='GET'&&!id&&part===undefined){
     const offset=Number(url.searchParams.get('offset')||0);requireThat(Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000,400,'Página incorrecta.');
-    const rows=await db.prepare('SELECT '+publicFields+' FROM media WHERE sector=? AND order_id=? AND (ready=1 OR deleted_at IS NOT NULL) ORDER BY created_at DESC,id DESC LIMIT 101 OFFSET ?').bind(sector,order,offset).all();
+    const rows=await db.prepare('SELECT '+publicFields+' FROM vk_r01_files WHERE sector=? AND order_id=? AND (ready=1 OR deleted_at IS NOT NULL) ORDER BY created_at DESC,id DESC LIMIT 101 OFFSET ?').bind(sector,order,offset).all();
     const files=rows.results||[];return json({files:files.slice(0,100),more:files.length>100});
    }
    if(id&&req.method==='GET'&&part!==undefined){
     const item=await lookup();requireThat(item&&item.ready&&!item.deleted_at,404,'Archivo no disponible.');
     const seq=Number(part);requireThat(/^\d{1,2}$/.test(part)&&Number.isSafeInteger(seq)&&seq>=0&&seq<Math.ceil(item.bytes/CHUNK),400,'Fragmento incorrecto.');
-    const row=await db.prepare('SELECT data FROM media_chunks WHERE media_id=? AND seq=?').bind(id,seq).first();
+    const row=await db.prepare('SELECT data FROM vk_r01_chunks WHERE media_id=? AND seq=?').bind(id,seq).first();
     requireThat(row,404,'Fragmento no disponible.');
     return new Response(new Uint8Array(row.data),{headers:{...baseHeaders,'Content-Type':'application/octet-stream'}});
    }
    if(id&&req.method==='DELETE'&&part===undefined){
     const item=await lookup();requireThat(item,404,'Archivo no encontrado.');
-    if(!item.deleted_at)await db.batch([db.prepare('UPDATE media SET deleted_at=?,deleted_by=? WHERE id=? AND deleted_at IS NULL').bind(new Date().toISOString(),user.actor,id),db.prepare('DELETE FROM media_chunks WHERE media_id=?').bind(id)]);
+    if(!item.deleted_at)await db.batch([db.prepare('UPDATE vk_r01_files SET deleted_at=?,deleted_by=? WHERE id=? AND deleted_at IS NULL').bind(new Date().toISOString(),user.actor,id),db.prepare('DELETE FROM vk_r01_chunks WHERE media_id=?').bind(id)]);
     return json({ok:true});
    }
    return json({error:'Operación no admitida.'},405);
