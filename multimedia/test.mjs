@@ -33,7 +33,7 @@ r=await req('GET',dest+'/0',central);assert.deepEqual(new Uint8Array(await r.arr
 assert.equal((await req('DELETE',dest,terminal)).status,403);
 assert.equal((await req('DELETE',dest,central)).status,200);
 r=await req('GET',path,central);assert((await r.json()).files[0].deleted_at);
-assert.equal(sql.prepare('SELECT count(*) n FROM media_chunks').get().n,0);
+assert.equal(sql.prepare('SELECT count(*) n FROM vk_r01_chunks').get().n,0);
 const verification=makeIncidentVerifier(async url=>{const u=new URL(url),name=u.pathname.slice(4);return Response.json({name,fields:name.includes('/incidencias/')?{usuarioId:{stringValue:uid},multimediaPrevista:{booleanValue:true},origen:{stringValue:'devolucion'}}:{tipo:{stringValue:'habitual'},activo:{booleanValue:true},accesoApp:{booleanValue:true}}});});
 assert(await verification({FIRESTORE_READ_MODE:'existing-client-rules'},uid,incident)); await assert.rejects(verification({FIRESTORE_READ_MODE:'existing-client-rules'},'wrong',incident));await assert.rejects(verification({},uid,incident));
 console.log('PASS: all scripts parse, SQL schema, authentication separation, retry-safe chunks/finalization, central read/delete audit, incident owner validation');
