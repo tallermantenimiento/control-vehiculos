@@ -63,6 +63,8 @@ textarea{min-height:100px;resize:vertical}
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
 <script src="firebase-config.js"></script>
+<script src="vektra-media-config.js"></script>
+<script src="vektra-media.js?v=R01"></script>
 <script>
 const $=s=>document.querySelector(s);
 const $$=s=>Array.from(document.querySelectorAll(s));
@@ -256,7 +258,7 @@ function render(){
   let html=`<div class="card"><h2>Hola, ${esc(USER.nombre)}</h2><div class="muted">Usuario habitual autorizado</div></div>`;
   if(cv){
     const devReady=!!protocolAccepted.devolucion[cv.id];
-    html+=`<div class="card"><h2>Vehículo en uso</h2>${cv.fotoData?`<img class="photo" src="${cv.fotoData}">`:''}<div class="big">${esc(vehName(cv))}</div><div>${pillEstado(cv.estado)}</div><div class="muted">Recogido: ${fmt(cv.fechaRecogidaActual)}</div>${devReady?'<div class="field-alert return"><div class="ico">⚠️</div><div><b>Revise antes de confirmar</b><span>Si ha ocurrido cualquier golpe, avería, desperfecto o incidencia durante el uso, escríbalo en la casilla inferior antes de pulsar Confirmar devolución. Si no ha ocurrido nada, puede dejarla vacía.</span></div></div>':'<div class="notice">Antes de devolver, se mostrará el protocolo de devolución para su aceptación.</div>'}${devReady?openIncidentsBox(cv.id,'devolucion'):''}<label>Escriba aquí la incidencia de devolución, si existe</label><textarea id="dev_nota" placeholder="Ej: golpe, avería, desperfecto... Si no ha ocurrido ninguna incidencia, puede dejarlo vacío."></textarea><button class="btn ${devReady?'return-ready':'bad'}" onclick="devolver('${cv.id}')">${devReady?'Confirmar devolución':'Devolver vehículo'}</button></div>`;
+    html+=`<div class="card"><h2>Vehículo en uso</h2>${cv.fotoData?`<img class="photo" src="${cv.fotoData}">`:''}<div class="big">${esc(vehName(cv))}</div><div>${pillEstado(cv.estado)}</div><div class="muted">Recogido: ${fmt(cv.fechaRecogidaActual)}</div>${devReady?'<div class="field-alert return"><div class="ico">⚠️</div><div><b>Revise antes de confirmar</b><span>Si ha ocurrido cualquier golpe, avería, desperfecto o incidencia durante el uso, escríbalo en la casilla inferior antes de pulsar Confirmar devolución. Si no ha ocurrido nada, puede dejarla vacía.</span></div></div>':'<div class="notice">Antes de devolver, se mostrará el protocolo de devolución para su aceptación.</div>'}${devReady?openIncidentsBox(cv.id,'devolucion'):''}<label>Escriba aquí la incidencia de devolución, si existe</label><textarea id="dev_nota" placeholder="Ej: golpe, avería, desperfecto... Si no ha ocurrido ninguna incidencia, puede dejarlo vacío."></textarea>${devReady?VektraMedia.fields('devolucion',cv.id,USER.id):''}<button class="btn ${devReady?'return-ready':'bad'}" onclick="devolver('${cv.id}')">${devReady?'Confirmar devolución':'Devolver vehículo'}</button></div>`;
   }else{
     const arr=availableVehicles();
     const selected=selectedPickupVid?arr.find(v=>v.id===selectedPickupVid):null;
@@ -266,7 +268,8 @@ function render(){
       html+=`<div class="card"><h2>Recoger vehículo</h2><p class="muted">Solo aparecen vehículos disponibles. Elige un vehículo para aceptar el protocolo y continuar.</p>${arr.length?arr.map(v=>vehicleCard(v,false)).join(''):'<p class="muted">No hay vehículos disponibles ahora.</p>'}</div>`;
     }
   }
-  app.innerHTML=html;
+  app.innerHTML=html+VektraMedia.pendingHTML(USER?.id);
+  VektraMedia.bind(app,render);
 }
 function vehicleCard(v,selected=false){
   const hoy=reservasForDate(v.id,todayISODate()).filter(r=>reservaFin(r)>Date.now());
@@ -276,7 +279,7 @@ function vehicleCard(v,selected=false){
   if(!recReady || !selected){
     return `<div class="vehicle">${v.fotoData?`<img class="photo" src="${v.fotoData}">`:''}<div class="big">${esc(vehName(v))}</div>${pillEstado(estadoVisible(v))}${reservaTxt}<div class="notice">Al pulsar recoger se mostrará el protocolo de revisión de este vehículo.</div><button class="btn ${reservadaParaOtro?'bad':'blue'}" ${reservadaParaOtro?'disabled':''} onclick="recoger('${v.id}')">${reservadaParaOtro?'Reservado para otra persona':'Recoger este vehículo'}</button></div>`;
   }
-  return `<div class="vehicle">${v.fotoData?`<img class="photo" src="${v.fotoData}">`:''}<div class="big">${esc(vehName(v))}</div>${pillEstado(estadoVisible(v))}${reservaTxt}<div class="field-alert pick"><div class="ico">⚠️</div><div><b>Revise antes de confirmar</b><span>Si observa un golpe, avería, rotura, luz fundida o anomalía previa, anótelo en la casilla inferior antes de pulsar Confirmar recogida. Si no observa nada, puede dejarla vacía.</span></div></div>${openIncidentsBox(v.id,'recogida')}<label>Escriba aquí la incidencia previa, si existe</label><textarea id="nota_${v.id}" placeholder="Ej: golpe lateral, luz fundida, rueda baja... Si no observa nada, puede dejarlo vacío."></textarea><button class="btn protocol-ready" onclick="recoger('${v.id}')">Confirmar recogida</button><button class="btn secondary" type="button" onclick="cancelPickupSelection()">Elegir otro vehículo</button></div>`;
+  return `<div class="vehicle">${v.fotoData?`<img class="photo" src="${v.fotoData}">`:''}<div class="big">${esc(vehName(v))}</div>${pillEstado(estadoVisible(v))}${reservaTxt}<div class="field-alert pick"><div class="ico">⚠️</div><div><b>Revise antes de confirmar</b><span>Si observa un golpe, avería, rotura, luz fundida o anomalía previa, anótelo en la casilla inferior antes de pulsar Confirmar recogida. Si no observa nada, puede dejarla vacía.</span></div></div>${openIncidentsBox(v.id,'recogida')}<label>Escriba aquí la incidencia previa, si existe</label><textarea id="nota_${v.id}" placeholder="Ej: golpe lateral, luz fundida, rueda baja... Si no observa nada, puede dejarlo vacío."></textarea>${VektraMedia.fields('recogida',v.id,USER.id)}<button class="btn protocol-ready" onclick="recoger('${v.id}')">Confirmar recogida</button><button class="btn secondary" type="button" onclick="cancelPickupSelection()">Elegir otro vehículo</button></div>`;
 }
 window.recoger=async(vid)=>{
   if(actionBusy)return;
@@ -298,7 +301,8 @@ window.recoger=async(vid)=>{
     showProtocol('recogida',vid);
     return;
   }
-  const nota=($('#nota_'+vid)?.value||'').trim();
+  let media=null;try{media=VektraMedia.prepare('recogida',vid,USER.id)}catch(e){alert(e.message);return;}
+  const nota=($('#nota_'+vid)?.value||'').trim()||(media?'Desperfecto comunicado mediante archivos adjuntos.':'');
   setActionBusy(true,'Guardando recogida...');
   try{
     const movId=id('mov');
@@ -324,12 +328,13 @@ window.recoger=async(vid)=>{
       }
       tx.set(movRef,{id:movId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),matricula:actual.matricula||'',usuarioId:USER.id,usuarioNombre:USER.nombre,usuarioTipo:USER.tipo||'habitual',tipo:'recogida',reservaId:candidata?.id||'',fechaRegistro:fecha,origen:'terminal_movil',fecha,incidenciaTexto:nota,estadoVehiculoAntes:actual.estado,estadoVehiculoDespues:'en_servicio'});
       if(incRef){
-        tx.set(incRef,{id:incId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),usuarioId:USER.id,usuarioNombre:USER.nombre,texto:nota,estado:'abierta',origen:'previa_asignacion',fecha,revisadaPorAdmin:false,...responsabilidadIncidencia(actual,USER,'previa_asignacion',fecha)});
+        tx.set(incRef,{id:incId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),usuarioId:USER.id,usuarioNombre:USER.nombre,texto:nota,estado:'abierta',origen:'previa_asignacion',fecha,revisadaPorAdmin:false,...(media?{multimediaPrevista:true,movimientoId:movId}:{}),...responsabilidadIncidencia(actual,USER,'previa_asignacion',fecha)});
       }
       if(ref){let r={id:rs.id,...rs.data()},antes=datosReserva(r);r.usuarioRecogidaId=USER.id;r.usuarioRecogidaNombre=USER.nombre;r.fechaRecogidaReal=fecha;auditarReserva(r,'Recogida',antes,USER.nombre);tx.set(ref,r)}
       tx.update(vehRef,{reservaActualId:candidata?.id||'',estado:'en_servicio',usuarioActualId:USER.id,usuarioActualNombre:USER.nombre,fechaRecogidaActual:fecha,updatedAt:fecha});
     });
 
+    if(media){VektraMedia.complete(media,incId,render);media=null;}
     const verify=await vehRef.get();
     const data=verify.exists?verify.data():{};
     if(data.estado!=='en_servicio'||data.usuarioActualId!==USER.id){
@@ -339,6 +344,7 @@ window.recoger=async(vid)=>{
     selectedPickupVid='';
     toast('Vehículo recogido correctamente');
   }catch(e){
+    if(media?.w&&!media.w.closed)media.w.close();
     console.error(e);
     alert('No se pudo confirmar la recogida.\n\n'+(e.message||'Revisa conexión y vuelve a intentarlo.'));
   }finally{
@@ -362,7 +368,8 @@ window.devolver=async(vid)=>{
     showProtocol('devolucion',vid);
     return;
   }
-  const nota=($('#dev_nota')?.value||'').trim();
+  let media=null;try{media=VektraMedia.prepare('devolucion',vid,USER.id)}catch(e){alert(e.message);return;}
+  const nota=($('#dev_nota')?.value||'').trim()||(media?'Desperfecto comunicado mediante archivos adjuntos.':'');
   setActionBusy(true,'Guardando devolución...');
   try{
     const movId=id('mov');
@@ -384,12 +391,13 @@ window.devolver=async(vid)=>{
       }
       tx.set(movRef,{id:movId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),matricula:actual.matricula||'',usuarioId:USER.id,usuarioNombre:USER.nombre,usuarioTipo:USER.tipo||'habitual',tipo:'devolucion',reservaId:actual.reservaActualId||reserva?.id||'',fechaRegistro:fecha,origen:'terminal_movil',fecha,incidenciaTexto:nota,estadoVehiculoAntes:actual.estado,estadoVehiculoDespues:'disponible'});
       if(incRef){
-        tx.set(incRef,{id:incId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),usuarioId:USER.id,usuarioNombre:USER.nombre,texto:nota,estado:'abierta',origen:'devolucion',fecha,revisadaPorAdmin:false,...responsabilidadIncidencia(actual,USER,'devolucion',fecha)});
+        tx.set(incRef,{id:incId,vehiculoId:actual.id,vehiculoNombre:vehName(actual),usuarioId:USER.id,usuarioNombre:USER.nombre,texto:nota,estado:'abierta',origen:'devolucion',fecha,revisadaPorAdmin:false,...(media?{multimediaPrevista:true,movimientoId:movId}:{}),...responsabilidadIncidencia(actual,USER,'devolucion',fecha)});
       }
       if(rs?.exists&&reservaActiva(rs.data())){let r={id:rs.id,...rs.data()},antes=datosReserva(r);r.estado='completada';r.fechaCompletada=fecha;r.updatedAt=fecha;auditarReserva(r,'Devolución / fin anticipado',antes,USER.nombre,{fechaReal:fecha});tx.set(reservaRef,r)}
       tx.update(vehRef,{reservaActualId:'',estado:'disponible',usuarioActualId:'',usuarioActualNombre:'',fechaRecogidaActual:'',updatedAt:fecha});
     });
 
+    if(media){VektraMedia.complete(media,incId,render);media=null;}
     const verify=await vehRef.get();
     const data=verify.exists?verify.data():{};
     if(data.estado!=='disponible'||data.usuarioActualId){
@@ -398,6 +406,7 @@ window.devolver=async(vid)=>{
     delete protocolAccepted.devolucion[vid];
     toast('Vehículo devuelto correctamente');
   }catch(e){
+    if(media?.w&&!media.w.closed)media.w.close();
     console.error(e);
     alert('No se pudo confirmar la devolución.\n\n'+(e.message||'Revisa conexión y vuelve a intentarlo.'));
   }finally{
