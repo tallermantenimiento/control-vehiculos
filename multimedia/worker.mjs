@@ -15,14 +15,44 @@ const randomToken=prefix=>prefix+hex(crypto.getRandomValues(new Uint8Array(32)))
 async function identity(digest,env){
  let entries;try{entries=JSON.parse(env.MEDIA_KEYS_JSON||'{}');}catch{throw new HttpError(503,'Configuración multimedia incompleta.');}
  let entry=Object.hasOwn(entries,digest)?entries[digest]:null;
- if(!entry)entry=await env.MEDIA.prepare('SELECT role,sector,actor FROM vk_r01_devices WHERE token_hash=? AND revoked_at IS NULL').bind(digest).first();
+ if(!entry)entry=await env.MEDIA.prepare('SELECT id,role,sector,actor FROM vk_r01_devices WHERE token_hash=? AND revoked_at IS NULL').bind(digest).first();
  requireThat(entry&&entry.role==='central'&&typeof entry.actor==='string'&&entry.actor.length>0&&entry.actor.length<=100,401,'Clave multimedia no válida.');
  return {...entry,digest};
 }
+const COOKIE='__Host-vektra-central';
+function cookieToken(req){return req.headers.get('Cookie')?.split(';').map(x=>x.trim()).find(x=>x.startsWith(COOKIE+'='))?.slice(COOKIE.length+1);}
+function authToken(req){const header=req.headers.get('Authorization');return header!==null?header.match(/^Bearer ([A-Za-z0-9_-]{32,128})$/)?.[1]:cookieToken(req);}
 async function authorize(req,env){
- const secret=req.headers.get('Authorization')?.match(/^Bearer ([A-Za-z0-9_-]{32,128})$/)?.[1];
- requireThat(secret,401,'Acceso multimedia requerido.');
+ const secret=authToken(req);
+ requireThat(secret&&/^[A-Za-z0-9_-]{32,128}$/.test(secret),401,'Acceso multimedia requerido.');
  return identity(await hash(secret),env);
+}
+function withCookie(body,secret,maxAge=31536000){
+ const r=json(body);r.headers.set('Set-Cookie',COOKIE+'='+secret+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+maxAge);return r;
+}
+async function manageDevices(req,env,url){
+ const admin=await authorize(req,env),db=env.MEDIA;
+ if(url.pathname==='/api/devices'&&req.method==='GET'){
+  const rows=await db.prepare("SELECT id,actor,created_at,revoked_at FROM vk_r01_devices WHERE role='central' ORDER BY created_at DESC LIMIT 200").bind().all();
+  return json({devices:(rows.results||[]).map(d=>({...d,current:d.id===admin.id}))});
+ }
+ requireThat(req.method==='POST'&&req.headers.get('Origin')===url.origin,403,'Origen no autorizado.');
+ const data=await bodyJSON(req);
+ if(url.pathname==='/api/devices/enroll'){
+  const label=typeof data.label==='string'?data.label.trim():'';
+  requireThat(label.length>=1&&label.length<=80,400,'Indica un nombre de equipo de hasta 80 caracteres.');
+  const code=randomToken('vk-enroll-'),expires=new Date(Date.now()+15*60000).toISOString();
+  await db.prepare("INSERT INTO vk_r01_enrollments (code_hash,role,sector,actor,expires_at) VALUES (?,'central',NULL,?,?)").bind(await hash(code),label,expires).run();
+  return json({code,expires});
+ }
+ if(url.pathname==='/api/devices/revoke'){
+  requireThat(UUID.test(data.id||'')&&data.id!==admin.id,400,'No puedes revocar el equipo actual desde esta pantalla.');
+  await db.prepare("UPDATE vk_r01_devices SET revoked_at=? WHERE id=? AND role='central' AND revoked_at IS NULL AND (SELECT count(*) FROM vk_r01_devices WHERE role='central' AND revoked_at IS NULL)>1 AND EXISTS(SELECT 1 FROM vk_r01_devices WHERE token_hash=? AND revoked_at IS NULL AND role='central')").bind(new Date().toISOString(),data.id,admin.digest).run();
+  const d=await db.prepare("SELECT revoked_at FROM vk_r01_devices WHERE id=? AND role='central'").bind(data.id).first();
+  requireThat(d?.revoked_at,409,'No se pudo revocar el equipo. Debe quedar otro acceso activo.');
+  return json({ok:true});
+ }
+ return json({error:'Operación no admitida.'},405);
 }
 async function bodyJSON(req,max=2048){
  try{return JSON.parse(new TextDecoder().decode(await readBounded(req,max)));}
@@ -94,7 +124,18 @@ export function makeHandler({verify=verifyIncident}={}){
    if(!url.pathname.startsWith('/api/'))return json({error:'No encontrado.'},404);
    requireThat(!req.headers.get('Origin')||req.headers.get('Origin')===url.origin,403,'Origen no autorizado.');
    if(url.pathname==='/api/enroll'&&req.method==='POST')return await enroll(req,env);
-   if(url.pathname==='/api/session'&&req.method==='GET'){const admin=await authorize(req,env);return json({role:admin.role,actor:admin.actor});}
+   if(url.pathname==='/api/session'){
+    const admin=await authorize(req,env);
+    if(req.method==='GET')return json({role:admin.role,actor:admin.actor});
+    if(req.method==='POST'){
+      requireThat(req.headers.get('Origin')===url.origin,403,'Origen no autorizado.');
+      return withCookie({role:admin.role,actor:admin.actor},authToken(req));
+    }
+   }
+   if(url.pathname==='/api/logout'&&req.method==='POST'){
+    requireThat(req.headers.get('Origin')===url.origin,403,'Origen no autorizado.');return withCookie({ok:true},'',0);
+   }
+   if(url.pathname==='/api/devices'||url.pathname.startsWith('/api/devices/'))return await manageDevices(req,env,url);
    const [,api,resource,rawSector,order,id,part,extra]=url.pathname.split('/');
    let sector;try{sector=decodeURIComponent(rawSector||'')}catch{throw new HttpError(400,'Usuario no válido.');}
    requireThat(api==='api'&&resource==='incidents'&&!extra&&IDENT.test(sector)&&IDENT.test(order||''),404,'Ruta no válida.');
