@@ -46,3 +46,26 @@ assert.equal((await req('POST',path+'/'+crypto.randomUUID(),null,meta)).status,4
 const disabled={...env,TERMINAL_UPLOAD_MODE:'disabled'};
 assert.equal((await handler(new Request('https://worker.test'+dest,{method:'POST',headers:{'X-Vektra-Upload':'1'},body:meta}),disabled)).status,503);
 console.log('PASS: all scripts parse, SQL schema, authentication separation, retry-safe chunks/finalization, central read/delete audit, incident owner validation');
+
+const first='vk-device-'+'d'.repeat(64),firstId=crypto.randomUUID();
+sql.prepare("INSERT INTO vk_r01_devices(id,token_hash,role,actor,created_at) VALUES (?,?,'central',?,?)").run(firstId,await hash(first),'PC Central 1',new Date().toISOString());
+const origin='https://worker.test', cookie='__Host-vektra-central='+first;
+const call=(method,url,headers={},data)=>handler(new Request(origin+url,{method,headers,...(data?{body:JSON.stringify(data)}:{})}),env);
+assert.equal((await call('GET','/api/devices')).status,401);
+assert.equal((await call('POST','/api/devices/enroll',{Cookie:cookie,Origin:'https://otro.test'},{label:'PC no autorizado'})).status,403);
+let res=await call('POST','/api/session',{Authorization:'Bearer '+first,Origin:origin});
+assert.equal(res.status,200);assert(res.headers.get('Set-Cookie').includes('HttpOnly; SameSite=Strict; Max-Age=31536000'));
+assert.equal((await call('GET','/api/session',{Cookie:cookie})).status,200);
+res=await call('POST','/api/devices/enroll',{Cookie:cookie,Origin:origin},{label:'PC Central 2'});assert.equal(res.status,200);
+const code=(await res.json()).code;assert.match(code,/^vk-enroll-[a-f0-9]{64}$/);
+res=await call('POST','/api/enroll',{Origin:origin},{code,mode:'central'});assert.equal(res.status,200);const second=(await res.json()).token;
+assert.equal((await call('POST','/api/enroll',{Origin:origin},{code,mode:'central'})).status,401);
+const secondCookie='__Host-vektra-central='+second;
+res=await call('GET','/api/devices',{Cookie:cookie});assert.equal(res.status,200);
+const list=(await res.json()).devices;assert.equal(list.length,2);assert(list.find(d=>d.id===firstId).current);assert(!JSON.stringify(list).includes('token_hash'));
+assert.equal((await call('POST','/api/devices/revoke',{Cookie:cookie,Origin:origin},{id:firstId})).status,400);
+assert.equal((await call('POST','/api/devices/revoke',{Cookie:cookie,Origin:origin},{id:list.find(d=>d.id!==firstId).id})).status,200);
+assert.equal((await call('GET','/api/session',{Cookie:secondCookie})).status,401);
+assert.equal((await call('GET','/api/session',{Cookie:cookie})).status,200);
+res=await call('POST','/api/logout',{Cookie:cookie,Origin:origin});assert(res.headers.get('Set-Cookie').includes('Max-Age=0'));
+console.log('PASS: independent PC enrollment, cookies, cross-origin rejection, one-use codes, selective revocation and no credential disclosure');
