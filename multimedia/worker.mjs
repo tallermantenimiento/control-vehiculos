@@ -33,7 +33,7 @@ function withCookie(body,secret,maxAge=31536000){
 async function manageDevices(req,env,url){
  const admin=await authorize(req,env),db=env.MEDIA;
  if(url.pathname==='/api/devices'&&req.method==='GET'){
-  const rows=await db.prepare("SELECT id,actor,created_at,revoked_at FROM vk_r01_devices WHERE role='central' ORDER BY created_at DESC LIMIT 200").bind().all();
+  const rows=await db.prepare("SELECT id,actor,created_at,revoked_at FROM vk_r01_devices WHERE role='central' AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 200").bind().all();
   return json({devices:(rows.results||[]).map(d=>({...d,current:d.id===admin.id}))});
  }
  requireThat(req.method==='POST'&&req.headers.get('Origin')===url.origin,403,'Origen no autorizado.');
@@ -163,8 +163,8 @@ export function makeHandler({verify=verifyIncident}={}){
     requireThat(['image/jpeg','image/png','image/webp','video/mp4','video/quicktime','video/webm'].includes(mime),415,'Formato no admitido.');
     const size=meta.bytes;requireThat(Number.isSafeInteger(size)&&size>0&&size<=(mime.startsWith('image/')?5*1024*1024:LIMIT),413,'Archivo demasiado grande o vacío.');
     const name=String(meta.name||'archivo').replace(/[\x00-\x1f\x7f/\\]/g,'_').slice(0,180)||'archivo';
-    // Elimina fragmentos de reservas abandonadas, manteniendo su rastro.
-    await db.batch([db.prepare('DELETE FROM vk_r01_chunks WHERE media_id IN (SELECT id FROM vk_r01_files WHERE ready=0 AND deleted_at IS NULL AND expires_at<?)').bind(now),db.prepare("UPDATE vk_r01_files SET deleted_at=?,deleted_by='Sistema: carga caducada' WHERE ready=0 AND deleted_at IS NULL AND expires_at<?").bind(now,now)]);
+    // Elimina cargas abandonadas; los contadores diarios mantienen el límite.
+    await db.batch([db.prepare('DELETE FROM vk_r01_chunks WHERE media_id IN (SELECT id FROM vk_r01_files WHERE ready=0 AND deleted_at IS NULL AND expires_at<?)').bind(now),db.prepare('DELETE FROM vk_r01_files WHERE ready=0 AND deleted_at IS NULL AND expires_at<?').bind(now)]);
     const old=await lookup();
     const same=x=>owner(x)&&!x.deleted_at&&x.name===name&&x.mime===mime&&x.bytes===size;
     if(old){requireThat(same(old),409,'Identificador ya utilizado.');return json({ok:true,id});}
@@ -202,7 +202,7 @@ export function makeHandler({verify=verifyIncident}={}){
    requireThat(user.role==='central',403,'Solo Central puede consultar los archivos.');
    if(req.method==='GET'&&!id&&part===undefined){
     const offset=Number(url.searchParams.get('offset')||0);requireThat(Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000,400,'Página incorrecta.');
-    const rows=await db.prepare('SELECT '+publicFields+' FROM vk_r01_files WHERE sector=? AND order_id=? AND (ready=1 OR deleted_at IS NOT NULL) ORDER BY created_at DESC,id DESC LIMIT 101 OFFSET ?').bind(sector,order,offset).all();
+    const rows=await db.prepare('SELECT '+publicFields+' FROM vk_r01_files WHERE sector=? AND order_id=? AND ready=1 AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 101 OFFSET ?').bind(sector,order,offset).all();
     const files=rows.results||[];return json({files:files.slice(0,100),more:files.length>100});
    }
    if(id&&req.method==='GET'&&part!==undefined){
@@ -214,7 +214,7 @@ export function makeHandler({verify=verifyIncident}={}){
    }
    if(id&&req.method==='DELETE'&&part===undefined){
     const item=await lookup();requireThat(item,404,'Archivo no encontrado.');
-    if(!item.deleted_at)await db.batch([db.prepare('UPDATE vk_r01_files SET deleted_at=?,deleted_by=? WHERE id=? AND deleted_at IS NULL').bind(new Date().toISOString(),user.actor,id),db.prepare('DELETE FROM vk_r01_chunks WHERE media_id=?').bind(id)]);
+    await db.batch([db.prepare('DELETE FROM vk_r01_chunks WHERE media_id=?').bind(id),db.prepare('DELETE FROM vk_r01_files WHERE id=? AND sector=? AND order_id=?').bind(id,sector,order)]);
     return json({ok:true});
    }
    return json({error:'Operación no admitida.'},405);
@@ -222,3 +222,4 @@ export function makeHandler({verify=verifyIncident}={}){
  };
 }
 export default {fetch:makeHandler()};
+
