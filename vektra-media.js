@@ -58,5 +58,19 @@
  function complete(p,incident,render){if(!p)return;drafts.delete(key(p.phase,p.vid,p.uid));p.incident=incident;pending.set(incident,p);try{launch(p,p.w,render)}catch(e){if(p.w&&!p.w.closed)p.w.close();console.warn('Multimedia pendiente',e);render();}}
  function pendingHTML(uid){return [...pending.values()].filter(p=>p.uid===uid).map(p=>'<div class="notice">Movimiento guardado. Multimedia pendiente de confirmación. <button class="btn secondary" data-vk-pending="'+p.incident+'">Abrir envío pendiente</button></div>').join('');}
  function central(uid,incident){if(!ready||!valid(uid)||!valid(incident))return;window.open(base+'/#'+new URLSearchParams({uid,incident,mode:'central'}),'_blank','noopener');}
- window.VektraMedia=Object.freeze({ready,fields,bind,prepare,complete,pendingHTML,central});
+ const deletions=new Map();
+ function deleteIncident(uid,incident){
+  if(!ready||!valid(uid)||!valid(incident))return Promise.reject(Error('Incidencia multimedia no válida.'));
+  if(deletions.has(incident)){deletions.get(incident).window.focus();return Promise.resolve(false);}
+  const w=window.open('about:blank','_blank');if(!w)return Promise.reject(Error('Permite la ventana emergente de VEKTRA.'));
+  const op=crypto.randomUUID();
+  return new Promise((resolve,reject)=>{
+   let timer;const cleanup=()=>{window.removeEventListener('message',listener);clearInterval(timer);deletions.delete(incident);};
+   const listener=e=>{if(e.origin!==base||e.source!==w||e.data?.op!==op||e.data.uid!==uid||e.data.incident!==incident||e.data.type!=='vektra-delete-complete')return;cleanup();try{w.close()}catch{}resolve(true);};
+   deletions.set(incident,{window:w});window.addEventListener('message',listener);
+   timer=setInterval(()=>{if(w.closed){cleanup();resolve(false);}},500);
+   try{w.location.replace(base+'/?v=R07#'+new URLSearchParams({uid,incident,mode:'central',action:'delete',op,origin:location.origin}));}catch(e){cleanup();try{w.close()}catch{}reject(e);}
+  });
+ }
+ window.VektraMedia=Object.freeze({ready,fields,bind,prepare,complete,pendingHTML,central,deleteIncident});
 })();
