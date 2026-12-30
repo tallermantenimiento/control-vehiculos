@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {Script} from 'node:vm';
+import {Script,createContext} from 'node:vm';
 import {makeHandler,makeIncidentVerifier} from './worker.mjs';
 import {page} from './page.mjs';
 for(const file of ['index.html','terminal_vehiculos.html']){
@@ -69,3 +69,24 @@ assert.equal((await call('GET','/api/session',{Cookie:secondCookie})).status,401
 assert.equal((await call('GET','/api/session',{Cookie:cookie})).status,200);
 res=await call('POST','/api/logout',{Cookie:cookie,Origin:origin});assert(res.headers.get('Set-Cookie').includes('Max-Age=0'));
 console.log('PASS: independent PC enrollment, cookies, cross-origin rejection, one-use codes, selective revocation and no credential disclosure');
+
+const script=p.match(/<script\b[^>]*>([\s\S]*?)<\/script>/i)[1];
+function backTest(hash,{busy=false,pending=false,confirmReturn=true}={}){
+ const els=new Map(), get=id=>{if(!els.has(id))els.set(id,{});return els.get(id)},nav=[];
+ const ctx=createContext({document:{getElementById:get},location:{hash,replace:url=>nav.push(url)},
+ window:{location:{replace:url=>nav.push(url)},close:()=>nav.push('closed'),addEventListener:()=>{}},
+ URLSearchParams,confirm:()=>confirmReturn,fetch:async()=>{throw Error('offline')}});
+ new Script(script).runInContext(ctx);
+ if(busy)new Script('busy=true').runInContext(ctx);
+ if(pending)new Script('queue=[{}]').runInContext(ctx);
+ get('back').onclick();
+ return nav;
+}
+const terminalHash='#uid=usr_test&incident=inc_test&mode=terminal';
+assert.deepEqual(backTest(terminalHash),['https://tallermantenimiento.github.io/control-vehiculos/terminal_vehiculos.html?uid=usr_test']);
+assert.deepEqual(backTest(terminalHash,{busy:true}),[]);
+assert.deepEqual(backTest(terminalHash,{pending:true,confirmReturn:false}),[]);
+assert.deepEqual(backTest(terminalHash,{pending:true}),['https://tallermantenimiento.github.io/control-vehiculos/terminal_vehiculos.html?uid=usr_test']);
+assert.deepEqual(backTest('#uid=bad%2Fuid&incident=inc_test&mode=terminal'),[]);
+assert.deepEqual(backTest('#uid=usr_test&incident=inc_test&mode=central'),['closed']);
+console.log('PASS: terminal return routes directly to VEKTRA, rejects invalid user IDs, protects pending uploads and preserves Central return');
