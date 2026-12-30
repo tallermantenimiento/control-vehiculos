@@ -92,3 +92,22 @@ assert.deepEqual(backTest('#uid=bad%2Fuid&incident=inc_test&mode=terminal'),[]);
 assert.deepEqual(backTest('#uid=usr_test&incident=inc_test&mode=central'),['closed']);
 console.log('PASS: terminal return routes directly to VEKTRA, rejects invalid user IDs, protects pending uploads and preserves Central return');
 
+
+const uid7='r07_user',order7='r07_order',otherOrder7='r07_other',id7=crypto.randomUUID(),pending7=crypto.randomUUID(),other7=crypto.randomUUID();
+const h7=makeHandler({verify:async()=>true}),url7='/api/incidents/'+uid7+'/'+order7;
+const call7=(method,url,headers={},body)=>h7(new Request('https://worker.test'+url,{method,headers,...(body?{body}:{})}),env);
+const uploadHeaders={'X-Vektra-Upload':'1'},centralHeaders={Authorization:'Bearer '+central,Origin:'https://worker.test'};
+for(const [url,key] of [[url7,id7],[url7,pending7],['/api/incidents/'+uid7+'/'+otherOrder7,other7]])assert.equal((await call7('POST',url+'/'+key,uploadHeaders,meta)).status,201);
+assert.equal((await call7('PUT',url7+'/'+id7+'/0',uploadHeaders,bytes)).status,200);
+assert.equal((await call7('PATCH',url7+'/'+id7,uploadHeaders)).status,200);
+assert.deepEqual(await (await call7('GET',url7+'?delete_check=1',centralHeaders)).json(),{active:1,pending:1});
+assert.equal((await call7('DELETE',url7,{})).status,401);
+assert.equal((await call7('DELETE',url7,{Authorization:'Bearer '+central,Origin:'https://bad.test'})).status,403);
+assert.equal((await call7('DELETE',url7,centralHeaders)).status,200);
+assert.equal(sql.prepare('SELECT count(*) n FROM vk_r01_files WHERE order_id=?').get(order7).n,0);
+assert.equal(sql.prepare('SELECT count(*) n FROM vk_r01_chunks WHERE media_id=?').get(id7).n,0);
+assert.equal(sql.prepare('SELECT count(*) n FROM vk_r01_files WHERE order_id=?').get(otherOrder7).n,1);
+assert.deepEqual(await (await call7('GET',url7+'?delete_check=1',centralHeaders)).json(),{active:0,pending:0});
+assert.equal((await call7('POST',url7+'/'+crypto.randomUUID(),uploadHeaders,meta)).status,409);
+assert.equal((await call7('DELETE',url7,centralHeaders)).status,200);
+console.log('PASS: authenticated incident deletion including pending uploads, isolation, cross-origin rejection and late-upload guard');

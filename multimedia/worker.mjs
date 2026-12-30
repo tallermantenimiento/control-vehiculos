@@ -169,7 +169,7 @@ export function makeHandler({verify=verifyIncident}={}){
     const same=x=>owner(x)&&!x.deleted_at&&x.name===name&&x.mime===mime&&x.bytes===size;
     if(old){requireThat(same(old),409,'Identificador ya utilizado.');return json({ok:true,id});}
     try{await db.batch([db.prepare('INSERT INTO vk_r01_files(id,sector,order_id,name,mime,bytes,actor,role,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,sector,order,name,mime,size,user.actor,user.role,now,new Date(Date.now()+3600000).toISOString())]);}
-    catch(e){if(/order_sector_mismatch/.test(String(e)))throw new HttpError(409,'Incidencia ya vinculada a otro usuario. Central debe revisar la vinculación.');if(/quota_daily/.test(String(e)))throw new HttpError(429,'Límite diario de adjuntos alcanzado para este usuario.');if(/quota_total|quota_order/.test(String(e)))throw new HttpError(409,'Límite multimedia alcanzado. Central debe liberar espacio.');if(same(await lookup()))return json({ok:true,id});throw e;}
+    catch(e){if(/incident_deleting/.test(String(e)))throw new HttpError(409,'Esta incidencia se está eliminando.');if(/order_sector_mismatch/.test(String(e)))throw new HttpError(409,'Incidencia ya vinculada a otro usuario. Central debe revisar la vinculación.');if(/quota_daily/.test(String(e)))throw new HttpError(429,'Límite diario de adjuntos alcanzado para este usuario.');if(/quota_total|quota_order/.test(String(e)))throw new HttpError(409,'Límite multimedia alcanzado. Central debe liberar espacio.');if(same(await lookup()))return json({ok:true,id});throw e;}
     return json({ok:true,id},201);
    }
    if(req.method==='PUT'&&id&&part!==undefined){
@@ -200,7 +200,21 @@ export function makeHandler({verify=verifyIncident}={}){
     return json({ok:true,id});
    }
    requireThat(user.role==='central',403,'Solo Central puede consultar los archivos.');
+   if(req.method==='DELETE'&&!id&&part===undefined){
+    requireThat(req.headers.get('Origin')===url.origin,403,'Origen no autorizado.');
+    await db.batch([
+     db.prepare('DELETE FROM vk_r07_incident_delete_guard WHERE expires_at<=?').bind(now),
+     db.prepare('INSERT INTO vk_r07_incident_delete_guard(sector,order_id,expires_at) VALUES(?,?,?) ON CONFLICT(sector,order_id) DO UPDATE SET expires_at=excluded.expires_at').bind(sector,order,new Date(Date.now()+3600000).toISOString()),
+     db.prepare('DELETE FROM vk_r01_chunks WHERE media_id IN (SELECT id FROM vk_r01_files WHERE sector=? AND order_id=?)').bind(sector,order),
+     db.prepare('DELETE FROM vk_r01_files WHERE sector=? AND order_id=?').bind(sector,order)
+    ]);
+    return json({ok:true});
+   }
    if(req.method==='GET'&&!id&&part===undefined){
+    if(url.searchParams.get('delete_check')==='1'){
+     const counts=await db.prepare('SELECT coalesce(sum(CASE WHEN ready=1 AND deleted_at IS NULL THEN 1 ELSE 0 END),0) active,coalesce(sum(CASE WHEN ready=0 AND deleted_at IS NULL THEN 1 ELSE 0 END),0) pending FROM vk_r01_files WHERE sector=? AND order_id=?').bind(sector,order).first();
+     return json(counts);
+    }
     const offset=Number(url.searchParams.get('offset')||0);requireThat(Number.isSafeInteger(offset)&&offset>=0&&offset<=1000000,400,'Página incorrecta.');
     const rows=await db.prepare('SELECT '+publicFields+' FROM vk_r01_files WHERE sector=? AND order_id=? AND ready=1 AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 101 OFFSET ?').bind(sector,order,offset).all();
     const files=rows.results||[];return json({files:files.slice(0,100),more:files.length>100});

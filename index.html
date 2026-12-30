@@ -369,7 +369,7 @@ header>.tabs{flex:1 1 auto;justify-content:flex-start}
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
 <script src="firebase-config.js"></script>
 <script src="vektra-media-config.js"></script>
-<script src="vektra-media.js?v=R01"></script>
+<script src="vektra-media.js?v=R07"></script>
 <script>
 const KEY='LDH_VEHICULOS_FIRESTORE_V1';
 const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
@@ -767,7 +767,7 @@ window.openIncidencia=(vid='')=>{modal(`<div class="row"><h2>Nueva incidencia</h
 window.saveIncidencia=()=>{let v=DB.vehiculos.find(x=>x.id===$('#i_veh').value),u=DB.usuarios.find(x=>x.id===$('#i_user').value),txt=$('#i_txt').value.trim();if(!v||!txt){toast('Falta vehículo o texto');return}addInc(v,u,txt,'base_pc');save();closeModal();toast('Incidencia guardada')};
 window.cerrarIncidencia=(iid)=>{let i=DB.incidencias.find(x=>x.id===iid);if(!i)return;i.estado='cerrada';i.fechaCierre=nowISO();i.revisadaPorAdmin=true;save();toast('Incidencia cerrada')};
 window.openVektraMedia=(iid)=>{const i=DB.incidencias.find(x=>x.id===iid);if(i?.multimediaPrevista)VektraMedia.central(i.usuarioId,i.id)};
-window.borrarIncidencia=(iid)=>{let i=DB.incidencias.find(x=>x.id===iid);if(!i)return;if(i.multimediaPrevista)return alert('Las incidencias con multimedia se conservan en historial.');if(!confirm('¿Borrar esta incidencia? Esta acción elimina la incidencia de la lista para no acumular registros antiguos.'))return;DB.incidencias=DB.incidencias.filter(x=>x.id!==iid);save();toast('Incidencia borrada')};
+window.borrarIncidencia=async(iid)=>{const i=DB.incidencias.find(x=>x.id===iid);if(!i)return;if(!fs||!dbReady||syncing){alert('Espera a que termine la sincronización.');return;}const original=canon(i);try{if(i.multimediaPrevista){if(!VektraMedia.ready||typeof VektraMedia.deleteIncident!=='function')throw Error('Multimedia no disponible. Recarga VEKTRA y reintenta.');if(!await VektraMedia.deleteIncident(i.usuarioId,i.id))return;}else if(!confirm('¿Borrar esta incidencia definitivamente?'))return;const current=DB.incidencias.find(x=>x.id===iid);if(!current)return;if(canon(current)!==original||syncing||!dbReady)throw Error('La incidencia ha cambiado. Revisa los datos y vuelve a intentar el borrado.');DB.incidencias=DB.incidencias.filter(x=>x.id!==iid);if(await save())toast('Incidencia borrada');}catch(e){alert('No se ha borrado la incidencia: '+e.message);}};
 
 function pad2(n){return String(n).padStart(2,'0')}
 function printDateOnly(x){
