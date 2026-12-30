@@ -33,7 +33,7 @@ let r=await req('GET',path,central);assert.equal((await r.json()).files.length,1
 r=await req('GET',dest+'/0',central);assert.deepEqual(new Uint8Array(await r.arrayBuffer()),bytes);
 assert.equal((await req('DELETE',dest,null)).status,401);
 assert.equal((await req('DELETE',dest,central)).status,200);
-r=await req('GET',path,central);assert((await r.json()).files[0].deleted_at);
+r=await req('GET',path,central);assert.equal((await r.json()).files.length,0);assert.equal(sql.prepare('SELECT count(*) n FROM vk_r01_files WHERE id=?').get(id).n,0);assert.equal((await req('GET',dest+'/0',central)).status,404);
 assert.equal(sql.prepare('SELECT count(*) n FROM vk_r01_chunks').get().n,0);
 const verification=makeIncidentVerifier(async url=>{const u=new URL(url),name=u.pathname.slice(4);return Response.json({name,fields:name.includes('/incidencias/')?{usuarioId:{stringValue:uid},multimediaPrevista:{booleanValue:true},origen:{stringValue:'devolucion'},vehiculoId:{stringValue:'vehicle'},movimientoId:{stringValue:'movement'}}:name.includes('/movimientos/')?{usuarioId:{stringValue:uid},vehiculoId:{stringValue:'vehicle'},tipo:{stringValue:'devolucion'},origen:{stringValue:'terminal_movil'}}:{tipo:{stringValue:'habitual'},activo:{booleanValue:true},accesoApp:{booleanValue:true}}});});
 assert(await verification({FIRESTORE_READ_MODE:'existing-client-rules'},uid,incident)); await assert.rejects(verification({FIRESTORE_READ_MODE:'existing-client-rules'},'wrong',incident));await assert.rejects(verification({},uid,incident));
@@ -66,6 +66,7 @@ const list=(await res.json()).devices;assert.equal(list.length,2);assert(list.fi
 assert.equal((await call('POST','/api/devices/revoke',{Cookie:cookie,Origin:origin},{id:firstId})).status,400);
 assert.equal((await call('POST','/api/devices/revoke',{Cookie:cookie,Origin:origin},{id:list.find(d=>d.id!==firstId).id})).status,200);
 assert.equal((await call('GET','/api/session',{Cookie:secondCookie})).status,401);
+assert.equal((await (await call('GET','/api/devices',{Cookie:cookie})).json()).devices.length,1);
 assert.equal((await call('GET','/api/session',{Cookie:cookie})).status,200);
 res=await call('POST','/api/logout',{Cookie:cookie,Origin:origin});assert(res.headers.get('Set-Cookie').includes('Max-Age=0'));
 console.log('PASS: independent PC enrollment, cookies, cross-origin rejection, one-use codes, selective revocation and no credential disclosure');
@@ -90,3 +91,4 @@ assert.deepEqual(backTest(terminalHash,{pending:true}),['https://tallermantenimi
 assert.deepEqual(backTest('#uid=bad%2Fuid&incident=inc_test&mode=terminal'),[]);
 assert.deepEqual(backTest('#uid=usr_test&incident=inc_test&mode=central'),['closed']);
 console.log('PASS: terminal return routes directly to VEKTRA, rejects invalid user IDs, protects pending uploads and preserves Central return');
+
