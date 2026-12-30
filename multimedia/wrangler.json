@@ -1,0 +1,17 @@
+{
+  "name": "vektra-multimedia-r01",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-29",
+  "workers_dev": true,
+  "d1_databases": [
+    {
+      "binding": "MEDIA",
+      "database_name": "vektra-incidencias-media",
+      "database_id": "8a4e6ee8-2e16-448f-9793-7a567c20aa5b"
+    }
+  ],
+  "vars": {
+    "CENTRAL_ORIGIN": "https://tallermantenimiento.github.io",
+    "FIRESTORE_READ_MODE": "disabled"
+  }
+}
